@@ -1,0 +1,45 @@
+---
+name: paperquay-mineru
+description: >-
+  Develop, customize, and operate PaperQuay (keyless-MinerU fork): a local-first Electron + React + TypeScript + SQLite/sqlite-vec AI academic paper workspace with keyless MinerU lightweight PDF-to-Markdown parsing, PDF first-page cover grid, block-aligned full-text translation, Tiptap inline notes, Zotero import, and local RAG.
+  Use when the user wants to parse academic PDFs via keyless or token-based MinerU, extend PaperQuay Electron IPC or SQLite stores, customize PDF.js/Tiptap reader workflows, or manage local Zotero and RAG paper libraries.
+  触发词：PaperQuay 开源 AI 论文工作台、MinerU 免 Key 轻量 PDF 解析转 Markdown、文献库 PDF 首页封面卡片、Zotero 导入与本地 sqlite-vec RAG 知识库。
+  Do NOT assume keyless lightweight MinerU supports PDFs above 10 MB / 20 pages or returns PDF bounding-box coordinates.
+compatibility: Node.js 22+, Electron, React 18, TypeScript, Vite, SQLite (sql.js / sqlite-vec)
+---
+
+# PaperQuay (Keyless MinerU Fork)
+
+Guide for working with `Ferryyer/PaperQuay` (`keyless-mineru` branch), an Electron + React + TypeScript local-first AI academic paper workspace adding keyless MinerU lightweight PDF parsing and PDF cover-card library views on top of upstream PaperQuay.
+
+## Key Architecture
+
+- **Electron Main & Local Backend (`electron/`)**:
+  - `electron/backend/mineruCommands.cjs` — Dual-mode MinerU integration:
+    - **Keyless lightweight mode** (when Token is empty): signed PDF upload → async status polling → Markdown download & local cache → reading block reconstruction and full-text translation. Constraints: `<= 10 MB`, `<= 20 pages`, returns Markdown without PDF region coordinates, subject to IP rate limits.
+    - **Token precision mode** (when Token or custom MinerU API URL is configured): preserves upstream coordinate-aware structural parsing.
+  - `electron/backend/libraryDatabaseStore.cjs` & `libraryStore.cjs` — Local SQLite metadata, attachment migration, and cover previews.
+  - `electron/backend/noteStore.cjs` — Tiptap/ProseMirror rich notes, bidirectional links, and external-change detection.
+  - `electron/backend/ragStore.cjs` — Local vector indexing (`sqlite-vec`) with clickable source block/page citations.
+  - `electron/backend/aiCommands.cjs` & `knowledgeGraphCommands.cjs` — OpenAI-compatible translation, paper overview, knowledge graph, and Agent tool calls.
+- **Renderer (`src/`)**: React + TypeScript + Tailwind + PDF.js + Tiptap + Cytoscape + Zustand.
+
+## Development & Build Commands
+
+```sh
+npm install
+# Web renderer dev server (127.0.0.1:1420)
+npm run web:dev
+# Full Electron desktop dev session
+npm run dev
+# Typecheck and production frontend bundle
+npm run build
+# Package desktop app
+npm run electron:build
+```
+
+## Guardrails
+
+- Keep all user PDFs, SQLite databases, MinerU tokens, and OpenAI-compatible API keys local and untracked.
+- Preserve fallback compatibility between keyless MinerU Markdown blocks (coordinate-free) and token-based MinerU blocks (coordinate-mapped) in reader, translation, and citation jump flows.
+- Respect upstream `AGPL-3.0-only` licensing and attribution.

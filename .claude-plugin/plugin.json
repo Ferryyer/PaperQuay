@@ -1,0 +1,9 @@
+{
+  "name": "paperquay-mineru",
+  "description": "Local-first AI academic paper workspace with keyless MinerU PDF-to-Markdown parsing, cover library grid, Zotero import, and local SQLite RAG.",
+  "version": "0.1.25",
+  "author": {
+    "name": "Ferryyer"
+  },
+  "skills": ["./skills/paperquay-mineru"]
+}
