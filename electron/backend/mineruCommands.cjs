@@ -10,7 +10,21 @@ const {
   now,
   readRequestJson,
   readZipWithAdm,
+  writeTextFileAtomically,
 } = require('./utils.cjs');
+
+function validateMarkdownDownload(response, text) {
+  const type = response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
+  // A signed URL can return an error document with HTTP 200. Inline HTML tables
+  // are valid MinerU Markdown, so do not reject arbitrary tags or require a heading.
+  if (
+    !text.trim() ||
+    ['text/html', 'application/xhtml+xml', 'application/json', 'application/problem+json'].includes(type) ||
+    /^\s*(?:<!doctype\s+html\b|<html\b)/i.test(text)
+  ) {
+    throw new Error('MinerU lightweight download returned no usable Markdown.');
+  }
+}
 
 function createMineruCommands(context) {
   const { appPaths } = context;
@@ -223,8 +237,10 @@ function createMineruCommands(context) {
           }
 
           if (lastState === 'done') {
-            sendStatus('done', '');
             markdownUrl = cleanString(data.markdown_url);
+            if (!markdownUrl) {
+              throw new Error('MinerU lightweight task completed without a Markdown URL.');
+            }
             break;
           }
 
@@ -237,11 +253,13 @@ function createMineruCommands(context) {
           throw new Error(`MinerU lightweight parse timed out (state: ${lastState || 'unknown'})`);
         }
 
+        sendStatus('downloading', '正在下载解析结果…');
         const mdResponse = await request(markdownUrl);
         if (!mdResponse.ok) {
           throw new Error(`MinerU lightweight markdown download failed: HTTP ${mdResponse.status}`);
         }
         const markdownText = await mdResponse.text();
+        validateMarkdownDownload(mdResponse, markdownText);
 
         const extractDir =
           options.extractDir ||
@@ -249,9 +267,9 @@ function createMineruCommands(context) {
             appPaths.mineruCacheDir,
             `${path.basename(fileName, '.pdf')}-${hashBytes(Buffer.from(taskId)).slice(0, 8)}`,
           );
-        await fsp.mkdir(extractDir, { recursive: true });
         const markdownPath = path.join(extractDir, 'full.md');
-        await fsp.writeFile(markdownPath, markdownText, 'utf8');
+        await writeTextFileAtomically(markdownPath, markdownText, signal);
+        sendStatus('done', '');
 
         return {
           batchId: taskId,

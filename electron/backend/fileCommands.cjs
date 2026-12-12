@@ -9,6 +9,7 @@ const {
   readJson,
   safeFileName,
   now,
+  writeTextFileAtomically,
 } = require('./utils.cjs');
 
 const MINERU_CACHE_MARKER_FILE = '.paperquay-mineru-cache.json';
@@ -118,19 +119,6 @@ function createFileCommands(context) {
 
   if (configuredMineruCacheDir) {
     approvedWritePaths.add(path.resolve(configuredMineruCacheDir));
-  }
-
-  async function writeTextFileAtomically(filePath, content) {
-    await fsp.mkdir(path.dirname(filePath), { recursive: true });
-    const temporaryPath = `${filePath}.tmp-${process.pid}-${now()}-${Math.random().toString(16).slice(2)}`;
-
-    try {
-      await fsp.writeFile(temporaryPath, String(content ?? ''), 'utf8');
-      await fsp.rename(temporaryPath, filePath);
-    } catch (error) {
-      await fsp.rm(temporaryPath, { force: true }).catch(() => undefined);
-      throw error;
-    }
   }
 
   function assertWriteAllowed(filePath) {

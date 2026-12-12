@@ -48,6 +48,24 @@ function readJson(filePath, fallback) {
   }
 }
 
+async function writeTextFileAtomically(filePath, content, signal) {
+  await fsp.mkdir(path.dirname(filePath), { recursive: true });
+  const temporaryPath = `${filePath}.tmp-${crypto.randomUUID()}`;
+  const file = await fsp.open(temporaryPath, 'wx');
+  try {
+    try {
+      await file.writeFile(String(content ?? ''), { encoding: 'utf8', signal });
+    } finally {
+      await file.close();
+    }
+    signal?.throwIfAborted();
+    await fsp.rename(temporaryPath, filePath);
+  } catch (error) {
+    await fsp.rm(temporaryPath, { force: true }).catch(() => undefined);
+    throw error;
+  }
+}
+
 async function writeJson(filePath, value) {
   await fsp.mkdir(path.dirname(filePath), { recursive: true });
   await fsp.writeFile(filePath, JSON.stringify(value, null, 2), 'utf8');
@@ -1071,4 +1089,5 @@ module.exports = {
   toError,
   writeJson,
   writeJsonSync,
+  writeTextFileAtomically,
 };
