@@ -287,6 +287,12 @@ npm run dev
 npm run build
 ```
 
+使用 Node.js 24 运行 TypeScript 和后端测试。MinerU 轻量解析测试使用临时文件和模拟 HTTP 响应，无需 API Token，也不会上传文献。
+
+```bash
+npm test
+```
+
 预览构建后的 Web 资源：
 
 ```bash

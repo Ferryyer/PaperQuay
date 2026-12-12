@@ -11,6 +11,7 @@
   "main": "electron/main.cjs",
   "type": "module",
   "scripts": {
+    "test": "node --test \"tests/*.test.ts\" \"tests/*.test.mjs\"",
     "web:dev": "vite --host 127.0.0.1 --port 1420",
     "dev": "node electron/dev.cjs",
     "electron:dev": "node electron/dev.cjs",

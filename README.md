@@ -287,6 +287,12 @@ Build the frontend only:
 npm run build
 ```
 
+Run the TypeScript and backend tests with Node.js 24. The lightweight MinerU tests use temporary files and simulated HTTP responses. They require no API token and upload no documents.
+
+```bash
+npm test
+```
+
 Preview the built web assets:
 
 ```bash
