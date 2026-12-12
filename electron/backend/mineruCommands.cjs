@@ -149,11 +149,16 @@ function createMineruCommands(context) {
         });
       };
 
+      const limit = 10 * 1024 * 1024;
       const stat = await fsp.stat(pdfPath);
-      if (stat.size > 10 * 1024 * 1024) {
+      const pdfBytes = stat.size <= limit ? await fsp.readFile(pdfPath) : null;
+      if (!pdfBytes || pdfBytes.length > limit) {
         throw new Error(
           'MinerU 轻量解析限制单文件 ≤ 10MB，当前文件过大，请改用精准 API（需 Token）。',
         );
+      }
+      if (hashBytes(pdfBytes) !== options.pdfSha256) {
+        throw new Error('MinerU PDF preflight does not match this file. Reopen the PDF and try again.');
       }
 
       const fileName = fileNameFromPath(pdfPath);
@@ -200,7 +205,7 @@ function createMineruCommands(context) {
 
         const putResponse = await request(fileUrl, {
           method: 'PUT',
-          body: await fsp.readFile(pdfPath),
+          body: pdfBytes,
         });
         if (!putResponse.ok) {
           throw new Error(`MinerU lightweight PDF upload failed: HTTP ${putResponse.status}`);

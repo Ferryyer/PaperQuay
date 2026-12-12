@@ -7,7 +7,7 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const { createMineruCommands } = require('../electron/backend/mineruCommands.cjs');
-const { writeTextFileAtomically } = require('../electron/backend/utils.cjs');
+const { hashBytes, writeTextFileAtomically } = require('../electron/backend/utils.cjs');
 
 const json = (value, status = 200) => new Response(JSON.stringify(value), {
   status,
@@ -20,7 +20,8 @@ async function withParse(t, fetcher, options = {}, mineruSession) {
   const directory = await fsp.mkdtemp(path.join(os.tmpdir(), 'paperquay-mineru-test-'));
   t.after(() => fsp.rm(directory, { recursive: true, force: true }));
   const pdfPath = path.join(directory, 'paper.pdf');
-  await fsp.writeFile(pdfPath, '%PDF-1.7\n%%EOF');
+  const pdfBytes = Buffer.from('%PDF-1.7\n%%EOF');
+  await fsp.writeFile(pdfPath, pdfBytes);
   const events = [];
   const commands = createMineruCommands({
     appPaths: { mineruCacheDir: directory },
@@ -28,11 +29,36 @@ async function withParse(t, fetcher, options = {}, mineruSession) {
     mineruSession,
   });
   const run = (overrides = {}) => commands.run_mineru_light_parse({
-    options: { pdfPath, pollIntervalSecs: 1, timeoutSecs: 5, ...options, ...overrides },
+    options: { pdfPath, pdfSha256: hashBytes(pdfBytes), pollIntervalSecs: 1, timeoutSecs: 5, ...options, ...overrides },
     requestId: 'request-1',
   }, { sender: { isDestroyed: () => false, send: (...args) => events.push(args) } });
   return { run, events, directory, pdfPath };
 }
+
+test('light parse refuses unchecked or changed files before contacting MinerU', async (t) => {
+  let requests = 0;
+  const { run, events, pdfPath } = await withParse(t, async () => { requests += 1; });
+  await assert.rejects(run({ pdfSha256: undefined }), /PDF preflight/);
+  await fsp.writeFile(pdfPath, 'different contents');
+  await assert.rejects(run(), /PDF preflight/);
+  await fsp.truncate(pdfPath, 10 * 1024 * 1024 + 1);
+  await assert.rejects(run(), /10MB/);
+  assert.equal(requests, 0);
+  assert.deepEqual(events, []);
+});
+
+test('upload uses the checked bytes even if the file changes during submission', async (t) => {
+  const { run, pdfPath } = await withParse(t, async (_url, init) => {
+    if (init.method === 'POST') {
+      await fsp.writeFile(pdfPath, 'later version');
+      return json(task);
+    }
+    assert.equal(init.method, 'PUT');
+    assert.equal(init.body.toString(), '%PDF-1.7\n%%EOF');
+    return new Response(null, { status: 503 });
+  });
+  await assert.rejects(run(), /PDF upload failed: HTTP 503/);
+});
 
 test('MinerU requests use a dedicated direct session, not the default session', async (t) => {
   const proxySettings = [];

@@ -126,6 +126,8 @@ export function mineruStateMessage(
   l: (zh: string, en: string) => string,
 ): string {
   switch (state) {
+    case 'checking-pdf':
+      return l('正在本地检查 PDF 页数和大小…', 'Checking PDF page count and size locally...');
     case 'submitting':
       return l('正在提交解析任务…', 'Submitting parse task...');
     case 'uploading':
@@ -155,7 +157,10 @@ export async function runMineruParse(
   const hasToken = Boolean(options.apiToken?.trim());
 
   if (!hasToken) {
-    const result = await runMineruLightParse(options, onStatus);
+    onStatus?.({ state: 'checking-pdf', message: '' });
+    const { checkLightweightPdf } = await import('./mineruLightPreflight.ts');
+    const pdfSha256 = await checkLightweightPdf(options.pdfPath);
+    const result = await runMineruLightParse({ ...options, pdfSha256 }, onStatus);
     const { text, pages } = normalizeMineruResult(result);
 
     return {

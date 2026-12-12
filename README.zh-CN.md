@@ -43,6 +43,8 @@
 
 轻量解析会把所选 PDF 上传至 MinerU。PaperQuay 下载并保存 `full.md` 后才提示完成。下载失败、结果为空，或返回可识别的 HTML、JSON 错误响应时，会保留原有的 Markdown 缓存。
 
+轻量模式会先在本地用 PDF.js 按[服务限制](https://mineru.net/doc/docs/)检查文档。超过 20 页或 10 MB、无法确认页数，或准备上传时文件内容已经改变，都会在联系 MinerU 前停止。文件有改动时请重新打开再试，较大的文档可使用带 Token 的精准模式。
+
 <p align="center">
   <img src="./docs/assets/fork-library-grid.png" alt="以演示 PDF 首页为封面的 PaperQuay 文献库卡片视图" width="960">
 </p>

@@ -338,6 +338,7 @@ export async function runMineruCloudParse(
 }
 
 export interface MineruLightParseOptions {
+  pdfSha256: string;
   apiToken?: string;
   apiBaseUrl?: string;
   pdfPath: string;
