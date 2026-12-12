@@ -41,6 +41,8 @@
 
 These screenshots were captured from this branch with synthetic demo PDFs. They show the changes made in this fork; the general PaperQuay screenshots further below come from the upstream project.
 
+Lightweight parsing uploads the selected PDF to MinerU. PaperQuay reports completion after downloading and saving `full.md`. Failed downloads, blank results and recognized HTML or JSON error responses leave an existing Markdown cache in place.
+
 <p align="center">
   <img src="./docs/assets/fork-library-grid.png" alt="PaperQuay card view with covers rendered from the first page of demo PDFs" width="960">
 </p>

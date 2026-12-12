@@ -41,6 +41,8 @@
 
 以下截图取自当前分支，使用临时生成的演示 PDF，不含真实论文或私人数据。后文展示 PaperQuay 通用界面的图片来自上游项目。
 
+轻量解析会把所选 PDF 上传至 MinerU。PaperQuay 下载并保存 `full.md` 后才提示完成。下载失败、结果为空，或返回可识别的 HTML、JSON 错误响应时，会保留原有的 Markdown 缓存。
+
 <p align="center">
   <img src="./docs/assets/fork-library-grid.png" alt="以演示 PDF 首页为封面的 PaperQuay 文献库卡片视图" width="960">
 </p>

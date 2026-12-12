@@ -138,6 +138,8 @@ export function mineruStateMessage(
       return l('正在解析…', 'Parsing...');
     case 'converting':
       return l('正在转换格式…', 'Converting format...');
+    case 'downloading':
+      return l('正在下载解析结果…', 'Downloading the parsed Markdown...');
     case 'done':
       return l('解析完成', 'Parsing finished');
     default:

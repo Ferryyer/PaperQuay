@@ -7,6 +7,7 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const { createMineruCommands } = require('../electron/backend/mineruCommands.cjs');
+const { writeTextFileAtomically } = require('../electron/backend/utils.cjs');
 
 const json = (value, status = 200) => new Response(JSON.stringify(value), {
   status,
@@ -26,8 +27,8 @@ async function withParse(t, fetcher, options = {}, mineruSession) {
     mineruFetch: fetcher,
     mineruSession,
   });
-  const run = () => commands.run_mineru_light_parse({
-    options: { pdfPath, pollIntervalSecs: 1, timeoutSecs: 5, ...options },
+  const run = (overrides = {}) => commands.run_mineru_light_parse({
+    options: { pdfPath, pollIntervalSecs: 1, timeoutSecs: 5, ...options, ...overrides },
     requestId: 'request-1',
   }, { sender: { isDestroyed: () => false, send: (...args) => events.push(args) } });
   return { run, events, directory, pdfPath };
@@ -64,7 +65,7 @@ test('light parse uploads, polls, downloads, and caches the real Markdown withou
   assert.match(String(calls[1].body), /%PDF-1.7/);
   assert.equal(result.markdownText, '# Paper\nText');
   assert.equal(await fsp.readFile(result.markdownPath, 'utf8'), '# Paper\nText');
-  assert.deepEqual(events.map((event) => event[2].state), ['submitting', 'uploading', 'done']);
+  assert.deepEqual(events.map((event) => event[2].state), ['submitting', 'uploading', 'downloading', 'done']);
 });
 
 test('light parse surfaces external service failure without uploading', async (t) => {
@@ -96,9 +97,74 @@ test('light parse surfaces an unsuccessful parse task', async (t) => {
 
 test('light parse does not cache a failed Markdown download', async (t) => {
   const responses = [json(task), new Response(null, { status: 200 }), json(done), new Response('bad gateway', { status: 502 })];
-  const { run, directory } = await withParse(t, async () => responses.shift());
+  const { run, directory, events } = await withParse(t, async () => responses.shift());
   await assert.rejects(run(), /markdown download failed: HTTP 502/);
   assert.deepEqual(await fsp.readdir(directory), ['paper.pdf']);
+  assert.ok(!events.some((event) => event[2].state === 'done'));
+});
+
+test('a completed task without a Markdown URL is a missing result, not a timeout', async (t) => {
+  const responses = [json(task), new Response(null), json({ code: 0, data: { state: 'done' } })];
+  const { run, events } = await withParse(t, async () => responses.shift());
+  await assert.rejects(run(), /without a Markdown URL/);
+  assert.deepEqual(events.map((event) => event[2].state), ['submitting', 'uploading']);
+});
+
+for (const [name, response] of [
+  ['empty file', new Response('  \n\t')],
+  ['HTML response', new Response('Unavailable', { headers: { 'Content-Type': 'text/html; charset=utf-8' } })],
+  ['HTML error page with generic headers', new Response('  <!DOCTYPE html><html>Unavailable</html>')],
+  ['JSON error', json({ message: 'expired' })],
+]) {
+  test(`light parse preserves the previous cache for HTTP 200: ${name}`, async (t) => {
+    const responses = [json(task), new Response(null), json(done), response];
+    const { run, directory, events } = await withParse(t, async () => responses.shift());
+    const file = path.join(directory, 'full.md');
+    await fsp.writeFile(file, '# Previous result');
+    await assert.rejects(run({ extractDir: directory }), /no usable Markdown/);
+    assert.equal(await fsp.readFile(file, 'utf8'), '# Previous result');
+    assert.ok(!events.some((event) => event[2].state === 'done'));
+  });
+}
+
+test('a failed cache replacement keeps the previous result and removes temporary files', async (t) => {
+  const responses = [json(task), new Response(null), json(done), new Response('# New text')];
+  const { run, directory, events } = await withParse(t, async () => responses.shift());
+  const file = path.join(directory, 'full.md');
+  await fsp.writeFile(file, '# Previous result');
+  const rename = fsp.rename;
+  t.mock.method(fsp, 'rename', async (from, to) => {
+    if (to === file) throw new Error('cache busy');
+    return rename(from, to);
+  });
+  await assert.rejects(run({ extractDir: directory }), /cache busy/);
+  assert.equal(await fsp.readFile(file, 'utf8'), '# Previous result');
+  assert.deepEqual((await fsp.readdir(directory)).sort(), ['full.md', 'paper.pdf']);
+  assert.ok(!events.some((event) => event[2].state === 'done'));
+});
+
+test('valid Markdown can contain HTML tables and replace an earlier result', async (t) => {
+  const text = '<table><tr><td>Sample</td></tr></table>\n\n# Results';
+  const responses = [json(task), new Response(null), json(done), new Response(text, {
+    headers: { 'Content-Type': 'application/octet-stream' },
+  })];
+  const { run, directory, events } = await withParse(t, async () => responses.shift());
+  await fsp.writeFile(path.join(directory, 'full.md'), '# Previous result');
+  const result = await run({ extractDir: directory });
+  assert.equal(await fsp.readFile(result.markdownPath, 'utf8'), text);
+  assert.equal(events.at(-1)[2].state, 'done');
+});
+
+test('cancelled writes preserve the last complete file and remove staging files', async (t) => {
+  const directory = await fsp.mkdtemp(path.join(os.tmpdir(), 'paperquay-cache-test-'));
+  t.after(() => fsp.rm(directory, { recursive: true, force: true }));
+  const file = path.join(directory, 'full.md');
+  await writeTextFileAtomically(file, 'Previous result');
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(writeTextFileAtomically(file, 'Cancelled', controller.signal), { name: 'AbortError' });
+  assert.equal(await fsp.readFile(file, 'utf8'), 'Previous result');
+  assert.deepEqual(await fsp.readdir(directory), ['full.md']);
 });
 
 test('light parse times out while an external request is stalled', async (t) => {
