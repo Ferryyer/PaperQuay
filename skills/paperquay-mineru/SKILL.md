@@ -16,8 +16,8 @@ Guide for working with `Ferryyer/PaperQuay` (`keyless-mineru` branch), an Electr
 
 - **Electron Main & Local Backend (`electron/`)**:
   - `electron/backend/mineruCommands.cjs` — Dual-mode MinerU integration:
-    - **Keyless lightweight mode** (when Token is empty): signed PDF upload → async status polling → Markdown download & local cache → reading block reconstruction and full-text translation. Constraints: `<= 10 MB`, `<= 20 pages`, returns Markdown without PDF region coordinates, subject to IP rate limits.
-    - **Token precision mode** (when Token or custom MinerU API URL is configured): preserves upstream coordinate-aware structural parsing.
+    - **Keyless lightweight mode** applies when the Token is empty. The reader checks the 10 MB and 20 page limits locally with PDF.js. The backend verifies the digest before submitting the checked bytes to MinerU, polls the task and saves the downloaded Markdown. Results have no PDF region coordinates. If a file changes, reopen it before retrying.
+    - **Token precision mode** requires a non-empty Token and preserves upstream coordinate-aware structural parsing. A custom base URL alone does not select this mode.
   - `electron/backend/libraryDatabaseStore.cjs` & `libraryStore.cjs` — Local SQLite metadata, attachment migration, and cover previews.
   - `electron/backend/noteStore.cjs` — Tiptap/ProseMirror rich notes, bidirectional links, and external-change detection.
   - `electron/backend/ragStore.cjs` — Local vector indexing (`sqlite-vec`) with clickable source block/page citations.

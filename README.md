@@ -43,6 +43,8 @@ These screenshots were captured from this branch with synthetic demo PDFs. They 
 
 Lightweight parsing uploads the selected PDF to MinerU. PaperQuay reports completion after downloading and saving `full.md`. Failed downloads, blank results and recognized HTML or JSON error responses leave an existing Markdown cache in place.
 
+Before contacting MinerU in lightweight mode, PaperQuay checks the [service limits](https://mineru.net/doc/docs/) locally with PDF.js. A document over 20 pages or 10 MB, an unverifiable page count, or a file change between the check and upload preparation stops the request. Reopen changed files before retrying. For larger documents, select the token-based precision mode.
+
 <p align="center">
   <img src="./docs/assets/fork-library-grid.png" alt="PaperQuay card view with covers rendered from the first page of demo PDFs" width="960">
 </p>
