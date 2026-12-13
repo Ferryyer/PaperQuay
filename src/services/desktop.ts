@@ -359,6 +359,7 @@ export interface MineruStreamStatus {
 export async function runMineruLightParse(
   options: MineruLightParseOptions,
   onStatus?: (status: MineruStreamStatus) => void,
+  beforeSubmit?: () => Promise<void>,
 ): Promise<MineruCloudParseResult> {
   const requestId = crypto.randomUUID();
   const unlisten = onStatus
@@ -379,9 +380,13 @@ export async function runMineruLightParse(
     : () => {};
 
   try {
-    return await invoke<MineruCloudParseResult>('run_mineru_light_parse', { requestId, options });
-  } catch (error) {
-    throw new Error(toErrorMessage(error, '调用 MinerU 轻量解析失败'));
+    // The queue may have stopped during PDF preflight or listener registration.
+    // Do not wrap the queue's cancellation in an IPC failure.
+    if (beforeSubmit) await beforeSubmit();
+    return await invoke<MineruCloudParseResult>('run_mineru_light_parse', { requestId, options })
+      .catch((error) => {
+        throw new Error(toErrorMessage(error, '调用 MinerU 轻量解析失败'));
+      });
   } finally {
     unlisten();
   }

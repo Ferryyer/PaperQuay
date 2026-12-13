@@ -82,7 +82,9 @@ async function runAttempt(
 export async function runMineruCloudParseWithOcrFallback(
   options: MineruCloudParseOptions,
   onRetry?: () => void,
+  beforeSubmit?: () => Promise<void>,
 ): Promise<MineruParseWithFallbackResult> {
+  if (beforeSubmit) await beforeSubmit();
   try {
     return await runAttempt(options, options.isOcr === true);
   } catch (firstError) {
@@ -90,6 +92,7 @@ export async function runMineruCloudParseWithOcrFallback(
       throw firstError;
     }
 
+    if (beforeSubmit) await beforeSubmit();
     onRetry?.();
     return runAttempt(options, true);
   }
@@ -153,6 +156,7 @@ export async function runMineruParse(
   options: MineruCloudParseOptions,
   onRetry?: () => void,
   onStatus?: (status: MineruStreamStatus) => void,
+  beforeSubmit?: () => Promise<void>,
 ): Promise<MineruParseRunResult> {
   const hasToken = Boolean(options.apiToken?.trim());
 
@@ -160,7 +164,7 @@ export async function runMineruParse(
     onStatus?.({ state: 'checking-pdf', message: '' });
     const { checkLightweightPdf } = await import('./mineruLightPreflight.ts');
     const pdfSha256 = await checkLightweightPdf(options.pdfPath);
-    const result = await runMineruLightParse({ ...options, pdfSha256 }, onStatus);
+    const result = await runMineruLightParse({ ...options, pdfSha256 }, onStatus, beforeSubmit);
     const { text, pages } = normalizeMineruResult(result);
 
     return {
@@ -173,7 +177,7 @@ export async function runMineruParse(
     };
   }
 
-  const precise = await runMineruCloudParseWithOcrFallback(options, onRetry);
+  const precise = await runMineruCloudParseWithOcrFallback(options, onRetry, beforeSubmit);
 
   return {
     result: precise.result,

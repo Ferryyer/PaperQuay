@@ -45,6 +45,8 @@ Lightweight parsing uploads the selected PDF to MinerU. PaperQuay reports comple
 
 Before contacting MinerU in lightweight mode, PaperQuay checks the [service limits](https://mineru.net/doc/docs/) locally with PDF.js. A document over 20 pages or 10 MB, an unverifiable page count, or a file change between the check and upload preparation stops the request. Reopen changed files before retrying. For larger documents, select the token-based precision mode.
 
+In a library batch, **Pause** holds new submissions and **Cancel** drops pending work, including files still being checked locally and pending OCR retries. Requests already handed to the desktop backend can finish and save their results. A library refresh leaves the cancelled items alone. Start another batch manually to retry them. New files remain eligible for automatic parsing. The queue history is local to the current session and resets when parsing settings change.
+
 <p align="center">
   <img src="./docs/assets/fork-library-grid.png" alt="PaperQuay card view with covers rendered from the first page of demo PDFs" width="960">
 </p>
