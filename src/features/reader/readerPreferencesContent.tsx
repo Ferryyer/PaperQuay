@@ -758,7 +758,7 @@ export function ReaderPreferencesContent({
                     ? l('处理中...', 'Processing...')
                     : l('启动 MinerU 批量解析', 'Start MinerU Batch Parse')}
                 </button>
-                {batchMineruRunning ? (
+                {batchMineruRunning && !batchMineruProgress.cancelRequested ? (
                   <button
                     type="button"
                     onClick={onToggleBatchMineruPause}
@@ -767,7 +767,7 @@ export function ReaderPreferencesContent({
                     {batchMineruPaused ? l('继续', 'Resume') : l('暂停', 'Pause')}
                   </button>
                 ) : null}
-                {batchMineruRunning ? (
+                {batchMineruRunning && !batchMineruProgress.cancelRequested ? (
                   <button
                     type="button"
                     onClick={onCancelBatchMineru}

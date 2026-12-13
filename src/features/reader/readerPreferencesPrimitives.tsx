@@ -106,7 +106,9 @@ export function BatchProgressCard({
           <span>{pickLocaleText(locale, '已暂停', 'Paused')}</span>
         ) : null}
         {progress.cancelRequested ? (
-          <span>{pickLocaleText(locale, '取消中', 'Cancelling')}</span>
+          <span>{progress.running
+            ? pickLocaleText(locale, '取消中', 'Cancelling')
+            : pickLocaleText(locale, '已取消', 'Cancelled')}</span>
         ) : null}
       </div>
       {progress.currentLabel ? (

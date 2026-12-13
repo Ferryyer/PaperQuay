@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { mineruStateMessage, runMineruParse } from './mineruOcrFallback';
-import { resolveSummaryOutputLanguage } from '../../services/summarySource';
+import { resolveSummaryOutputLanguage } from '../../services/summaryLanguage';
 import { buildMineruCachePaths } from '../../utils/mineruCache';
 import {
   clampBatchConcurrency,
@@ -153,6 +153,11 @@ export function useReaderLibraryBatchActions({
         return batchMineruCancelRequestedRef.current;
       };
 
+      const cancelled = new Error('MinerU batch cancelled before submission');
+      const beforeSubmit = async () => {
+        if (await waitForResumeOrCancel()) throw cancelled;
+      };
+
       const updateProgress = (currentLabel: string) => {
         setBatchMineruProgress({
           running: true,
@@ -196,8 +201,10 @@ export function useReaderLibraryBatchActions({
 
             updateProgress(currentLabel);
 
+            let stoppedBeforeSubmit = false;
             try {
               const existingParse = await findExistingMineruJson(item);
+              await beforeSubmit();
 
               if (existingParse) {
                 syncLibraryParsedState(
@@ -235,13 +242,13 @@ export function useReaderLibraryBatchActions({
                 pollIntervalSecs: 5,
               }, undefined, (status) => {
                 const message = mineruStateMessage(status.state, l);
-                if (!auto) {
+                if (!auto && !batchMineruCancelRequestedRef.current && !batchMineruPausedRef.current) {
                   setStatusMessage(l(
                     `批量 MinerU 解析中：${currentLabel} · ${message}`,
                     `Running MinerU batch parsing: ${currentLabel} · ${message}`,
                   ));
                 }
-              });
+              }, beforeSubmit);
               const { result, text } = parseResult;
 
               if (!text?.trim()) {
@@ -295,15 +302,21 @@ export function useReaderLibraryBatchActions({
               parsedCount += 1;
               successCount += 1;
             } catch (nextError) {
+              if (nextError === cancelled) {
+                stoppedBeforeSubmit = true;
+                return;
+              }
               failedCount += 1;
               lastErrorMessage =
                 nextError instanceof Error
                   ? nextError.message
                   : l('MinerU 解析失败', 'MinerU parsing failed');
             } finally {
-              completedCount += 1;
-              autoMineruAttemptedRef.current.add(attemptKey);
-              updateProgress(currentLabel);
+              if (!stoppedBeforeSubmit) {
+                completedCount += 1;
+                autoMineruAttemptedRef.current.add(attemptKey);
+                updateProgress(currentLabel);
+              }
             }
           }
         };
@@ -313,6 +326,10 @@ export function useReaderLibraryBatchActions({
         );
       } finally {
         const wasCancelled = batchMineruCancelRequestedRef.current;
+        if (wasCancelled) {
+          // Library refreshes must not restart the same queue. A manual run bypasses this set.
+          for (const item of candidates) autoMineruAttemptedRef.current.add(getAutoParseAttemptKey(item));
+        }
         batchMineruRunningRef.current = false;
         batchMineruPausedRef.current = false;
         setBatchMineruRunning(false);
@@ -341,7 +358,7 @@ export function useReaderLibraryBatchActions({
         });
       }
 
-      if (!auto) {
+      if (!auto || batchMineruCancelRequestedRef.current) {
         if (lastErrorMessage && !batchMineruCancelRequestedRef.current) {
           setError(lastErrorMessage);
         }
@@ -611,7 +628,7 @@ export function useReaderLibraryBatchActions({
   );
 
   const handleToggleBatchMineruPause = useCallback(() => {
-    if (!batchMineruRunningRef.current) {
+    if (!batchMineruRunningRef.current || batchMineruCancelRequestedRef.current) {
       return;
     }
 
@@ -659,8 +676,8 @@ export function useReaderLibraryBatchActions({
     );
     setStatusMessage(
       l(
-        '正在取消 MinerU 批量解析，当前进行中的任务完成后将停止。',
-        'Cancelling the MinerU batch parsing. It will stop after the current tasks finish.',
+        '不再提交新的解析任务，正在等待已提交的任务结束。',
+        'Stopping new submissions. Waiting for submitted MinerU tasks to finish.',
       ),
     );
   }, [l, setStatusMessage]);
