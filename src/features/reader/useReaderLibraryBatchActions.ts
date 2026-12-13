@@ -1,5 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { useBrowserLayoutEffect } from '../../hooks/useBrowserLayoutEffect';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { mineruStateMessage, runMineruParse } from './mineruOcrFallback';
 import { resolveSummaryOutputLanguage } from '../../services/summaryLanguage';
@@ -767,7 +766,7 @@ export function useReaderLibraryBatchActions({
     settings.mineruCacheDir,
   ]);
 
-  useBrowserLayoutEffect(() => {
+  useLayoutEffect(() => {
     // canSubmit checks this flag after local reads and before handing text
     // to the model. Turning off automation does not cancel a manual batch.
     if (batchSummaryAutomaticRef.current && (!settings.autoGenerateSummary || !summaryConfigured)) {

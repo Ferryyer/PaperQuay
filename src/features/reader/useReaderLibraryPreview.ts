@@ -1,13 +1,13 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type Dispatch,
   type SetStateAction,
 } from 'react';
-import { useBrowserLayoutEffect } from '../../hooks/useBrowserLayoutEffect';
 
 import { updateLibraryPaper } from '../../services/library';
 import {
@@ -556,7 +556,7 @@ export function useReaderLibraryPreview({
     settings.summarySourceMode, settings.uiLanguage,
   ]);
   const selectionRef = useRef<object | null>(selection);
-  useBrowserLayoutEffect(() => {
+  useLayoutEffect(() => {
     if (selectionRef.current !== selection) {
       selectionRef.current = selection;
       setLibraryPreviewStates((current) => Object.fromEntries(
