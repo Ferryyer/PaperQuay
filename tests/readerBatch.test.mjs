@@ -18,6 +18,7 @@ async function loadBatch() {
       stdin: {
         resolveDir: resolve('src/features/reader'),
         contents: `
+          export { useReaderLibraryActions } from './useReaderLibraryActions';
           export { useReaderLibraryBatchActions } from './useReaderLibraryBatchActions';
           export { BatchProgressCard } from './readerPreferencesPrimitives';
           export { AppLocaleProvider } from '../../i18n/uiLanguage';
@@ -57,7 +58,7 @@ async function loadBatch() {
 }
 
 const {
-  useReaderLibraryBatchActions, BatchProgressCard, AppLocaleProvider,
+  useReaderLibraryActions, useReaderLibraryBatchActions, BatchProgressCard, AppLocaleProvider,
   useReaderLibraryPreview, DEFAULT_SETTINGS,
 } = await loadBatch();
 
@@ -77,6 +78,8 @@ function hold() {
 function mount(t, options = {}) {
   const calls = [];
   const statuses = [];
+  const synced = [];
+  const events = [];
   const saved = [];
   const errors = [];
   const items = ['first', 'second'].map((title) => ({
@@ -86,6 +89,7 @@ function mount(t, options = {}) {
   let unlistened = 0;
   globalThis.window = {
     setTimeout,
+    dispatchEvent(event) { events.push(event.detail); },
     preflight: options.preflight ?? (async () => 'digest'),
     paperquay: {
       async listen() {
@@ -119,7 +123,7 @@ function mount(t, options = {}) {
       mineruCacheDir: options.cache ?? '',
       mineruApiBaseUrl: '',
       summarySourceMode: options.source ?? 'mineru-markdown',
-      autoLoadSiblingJson: false,
+      autoLoadSiblingJson: options.siblings ?? false,
     };
     const l = (_zh, en) => en;
     const preview = useReaderLibraryPreview({
@@ -127,10 +131,16 @@ function mount(t, options = {}) {
       createPaperTaskState: () => ({}),
       summaryModelPreset: { apiKey: 'fixture', baseUrl: 'https://example.invalid', model: 'mock' },
     });
-    actions = useReaderLibraryBatchActions({
+    const useActions = options.single ? useReaderLibraryActions : useReaderLibraryBatchActions;
+    actions = useActions({
       allKnownItems: items,
+      libraryPreviewStates: {},
+      createPaperTaskState: () => ({}),
+      setNativeLibraryItems: () => {},
+      setLibraryPreviewStates: () => {},
+      updateLibraryPreviewOperation: preview.updateLibraryPreviewOperation,
       configHydrated: true,
-      findExistingMineruJson: options.find ?? preview.findExistingMineruJson,
+      findExistingMineruOutput: options.find ?? preview.findExistingMineruOutput,
       mineruApiToken: options.precise ? 'fixture' : '',
       settings, l, summaryConfigured: true,
       generateLibraryPreview: options.generate ?? preview.generateLibraryPreview,
@@ -138,12 +148,16 @@ function mount(t, options = {}) {
       setStatusMessage: (text) => statuses.push(text),
       setError: (text) => errors.push(text),
       saveLibraryMineruParseCache: async ({ item }) => { saved.push(item.title); },
-      syncLibraryParsedState: () => {},
+      syncLibraryParsedState(item, pages, path, message) {
+        const state = preview.syncLibraryParsedState(item, pages, path, message);
+        synced.push({ item, path, ...state });
+        return state;
+      },
     });
     return null;
   }
   renderToStaticMarkup(createElement(Harness));
-  return { actions, items, calls, statuses, saved, errors, unlistened: () => unlistened };
+  return { actions, items, calls, synced, events, statuses, saved, errors, unlistened: () => unlistened };
 }
 
 for (const stage of ['find', 'preflight', 'listen']) {
@@ -424,4 +438,160 @@ test('a late parse-status update cannot replay a model call that already failed'
   available.first = true;
   await batch.actions.handleBatchGenerateSummaries({ auto: true });
   assert.equal(batch.calls.length, 1);
+});
+
+for (const auto of [false, true]) {
+  test('lightweight ' + (auto ? 'auto' : 'manual') + ' parsing reuses local Markdown before preflight', async (t) => {
+    const batch = mount(t, {
+      cache: 'cache', concurrency: 2,
+      read: (path) => path.endsWith('full.md') ? '# Cached paper' : null,
+      preflight: () => assert.fail('should reuse local Markdown before opening the PDF'),
+    });
+    await batch.actions.handleBatchMineruParse({ auto });
+    assert.deepEqual(batch.calls, []);
+    assert.deepEqual(batch.saved, []);
+    assert.deepEqual(batch.errors, []);
+    assert.equal(batch.synced.length, 2);
+    for (const { path, blocks } of batch.synced) {
+      assert.match(path, /full\.md$/);
+      assert.equal(blocks.length, 1);
+      assert.equal(blocks[0].bbox, undefined);
+    }
+    if (!auto) assert.match(batch.statuses.at(-1), /parsed 0, reused 2/);
+  });
+}
+
+const preciseText = JSON.stringify([{ page_idx: 0, type: 'text', text: 'Figure', bbox: [1, 2, 30, 40] }]);
+
+test('usable structured blocks in a legacy cache take precedence over Markdown', async (t) => {
+  const batch = mount(t, {
+    cache: 'cache',
+    read(path) {
+      if (path.endsWith('content_list_v2.json')) return '[]';
+      if (path.includes('first-') && path.endsWith('content_list.json')) return preciseText;
+      if (path.endsWith('full.md')) return '# Newer Markdown';
+      return null;
+    },
+  });
+  batch.items.pop();
+  await batch.actions.handleBatchMineruParse();
+  assert.deepEqual(batch.calls, []);
+  assert.deepEqual(batch.saved, []);
+  assert.match(batch.synced[0].path, /first-.*content_list\.json$/);
+  assert.deepEqual(batch.synced[0].blocks[0].bbox, [1, 2, 30, 40]);
+});
+
+test('automatic runs reuse Markdown while a manual precision request can upgrade it', async (t) => {
+  const batch = mount(t, {
+    cache: 'cache', precise: true,
+    read: (path) => path.endsWith('full.md') ? '# Local text' : null,
+    invoke: () => ({ contentJsonText: preciseText, contentJsonPath: 'content_list_v2.json' }),
+  });
+  batch.items.pop();
+  await batch.actions.handleBatchMineruParse({ auto: true });
+  assert.deepEqual(batch.calls, []);
+  assert.match(batch.synced[0].path, /full\.md$/);
+  await batch.actions.handleBatchMineruParse();
+  assert.deepEqual(batch.calls, [['run_mineru_cloud_parse', 'first.pdf', false]]);
+  assert.deepEqual(batch.saved, ['first']);
+  assert.deepEqual(batch.synced[1].blocks[0].bbox, [1, 2, 30, 40]);
+});
+
+test('unusable JSON falls through to sibling Markdown only when enabled', async (t) => {
+  const batch = mount(t, {
+    cache: 'cache', siblings: true,
+    read(path) {
+      if (path.endsWith('content_list_v2.json')) return '{broken';
+      if (path.endsWith('middle.json')) return '{"pdf_info":[]}';
+      return path === 'folder/full.md' ? '# Sibling' : null;
+    },
+  });
+  batch.items.pop();
+  batch.items[0].localPdfPath = 'folder/paper.pdf';
+  await batch.actions.handleBatchMineruParse();
+  assert.deepEqual(batch.calls, []);
+  assert.equal(batch.synced[0].path, 'folder/full.md');
+  assert.equal(batch.synced[0].blocks.length, 1);
+});
+
+test('invalid or unreadable local results do not silently trigger another upload', async (t) => {
+  const batch = mount(t, {
+    cache: 'cache',
+    read(path) {
+      if (path.includes('first-')) return path.endsWith('content_list.json') ? '{broken' : null;
+      if (path.includes('second-')) throw new Error('local error');
+      return null;
+    },
+  });
+  await batch.actions.handleBatchMineruParse();
+  assert.deepEqual(batch.calls, []);
+  assert.deepEqual(batch.synced, []);
+  assert.deepEqual(batch.saved, []);
+  assert.match(batch.statuses.at(-1), /parsed 0, reused 0, skipped 0, failed 2/);
+  assert.match(batch.errors[0], /Local MinerU results/);
+});
+
+test('cancel while reading Markdown stops both reuse and submission', async (t) => {
+  const pending = hold();
+  const batch = mount(t, {
+    cache: 'cache',
+    read: (path) => path.endsWith('full.md') ? pending.wait() : null,
+  });
+  const run = batch.actions.handleBatchMineruParse();
+  await pending.started;
+  batch.actions.handleCancelBatchMineru();
+  pending.release('# Local');
+  await run;
+  assert.deepEqual(batch.synced, []);
+  assert.deepEqual(batch.calls, []);
+  assert.match(batch.statuses.at(-1), /batch cancelled: parsed 0, reused 0/);
+});
+
+test('a native library action reads Markdown and reports the reused paper once', async (t) => {
+  const batch = mount(t, {
+    cache: 'cache', single: true,
+    read: (path) => path.endsWith('full.md') ? '# Cached paper' : null,
+  });
+  batch.actions.handleNativeLibraryMineruParse({
+    id: 'doc', title: 'Synthetic paper', authors: [],
+    attachments: [{ kind: 'pdf', storedPath: 'sample.pdf', fileName: 'sample.pdf' }],
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(batch.calls, []);
+  assert.deepEqual(batch.saved, []);
+  assert.deepEqual(batch.events, [{ paperId: 'doc', mineruParsed: true }]);
+  assert.match(batch.statuses.at(-1), /Reused/);
+  assert.match(batch.synced[0].path, /full\.md$/);
+});
+
+test('Markdown containing a cached HTML error page is never summarized or falsely reused', async (t) => {
+  const batch = mount(t, {
+    cache: 'cache',
+    read: (path) => path.endsWith('full.md') ? '<html>temporarily unavailable</html>' : null,
+  });
+  await batch.actions.handleBatchGenerateSummaries();
+  assert.match(batch.statuses.at(-1), /succeeded 0, skipped 2, failed 0/);
+  await batch.actions.handleBatchMineruParse();
+  assert.match(batch.statuses.at(-1), /parsed 0, reused 0, skipped 0, failed 2/);
+  assert.deepEqual(batch.calls, []);
+  assert.deepEqual(batch.synced, []);
+  assert.deepEqual(batch.saved, []);
+});
+
+test('empty JSON cannot block a manual precision upgrade or trigger an automatic retry', async (t) => {
+  const batch = mount(t, {
+    cache: 'cache', precise: true,
+    read(path) {
+      if (path.endsWith('content_list.json')) return '[[]]';
+      return path.includes('first-') && path.endsWith('full.md') ? '# Saved' : null;
+    },
+    invoke: () => ({ contentJsonText: preciseText, contentJsonPath: 'content_list_v2.json' }),
+  });
+  await batch.actions.handleBatchMineruParse({ auto: true });
+  assert.deepEqual(batch.calls, []);
+  assert.equal(batch.synced.length, 1);
+  assert.match(batch.synced[0].path, /full\.md$/);
+  await batch.actions.handleBatchMineruParse();
+  assert.deepEqual(batch.calls.map(([, path]) => path), ['first.pdf', 'second.pdf']);
+  assert.match(batch.statuses.at(-1), /parsed 2, reused 0, skipped 0, failed 0/);
 });

@@ -86,7 +86,7 @@ export function useReaderLibraryActions({
   appWindow,
   configHydrated,
   createPaperTaskState,
-  findExistingMineruJson,
+  findExistingMineruOutput,
   generateLibraryPreview,
   itemParseStatusMap,
   l,
@@ -233,12 +233,15 @@ export function useReaderLibraryActions({
       setStatusMessage(l(`正在解析：${item.title}`, `Parsing: ${item.title}`));
 
       try {
-        const existingParse = await findExistingMineruJson(item);
+        const existingParse = await findExistingMineruOutput(
+          item,
+          mineruApiToken.trim() ? 'precise' : 'lightweight',
+        );
 
         if (existingParse) {
           const parsedState = syncLibraryParsedState(
             item,
-            existingParse.jsonText,
+            existingParse.pages,
             existingParse.path,
             l('已复用已有的 MinerU 结果', 'Reused the existing MinerU result'),
           );
@@ -274,8 +277,8 @@ export function useReaderLibraryActions({
             'mineru',
             'running',
             l(
-              '已提交 MinerU 云端任务，正在等待解析结果...',
-              'Submitted the MinerU cloud task. Waiting for the parse result...',
+              '正在准备 MinerU 解析请求...',
+              'Preparing the MinerU parsing request...',
             ),
             35,
             100,
@@ -284,8 +287,8 @@ export function useReaderLibraryActions({
             loading: true,
             error: '',
             statusMessage: l(
-              '已提交 MinerU 云端任务，正在等待解析结果...',
-              'Submitted the MinerU cloud task. Waiting for the parse result...',
+              '正在准备 MinerU 解析请求...',
+              'Preparing the MinerU parsing request...',
             ),
           },
         );
@@ -370,7 +373,7 @@ export function useReaderLibraryActions({
 
         const parsedState = syncLibraryParsedState(
           item,
-          text,
+          parseResult.pages,
           resolvedJsonPath,
           savedPaths
             ? l(
@@ -425,7 +428,7 @@ export function useReaderLibraryActions({
     },
     [
       createPaperTaskState,
-      findExistingMineruJson,
+      findExistingMineruOutput,
       l,
       mineruApiToken,
       saveLibraryMineruParseCache,
@@ -721,7 +724,7 @@ export function useReaderLibraryActions({
   } = useReaderLibraryBatchActions({
     allKnownItems,
     configHydrated,
-    findExistingMineruJson,
+    findExistingMineruOutput,
     generateLibraryPreview,
     itemParseStatusMap,
     l,

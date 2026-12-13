@@ -14,6 +14,7 @@ import type {
   LiteraturePaperTaskState,
   LibrarySettings,
 } from '../../types/library';
+import type { FindExistingMineruOutput } from './readerLibraryPreview';
 import type { ReaderDocumentTranslationSnapshot } from './documentReaderShared';
 import type {
   BatchProgressState,
@@ -46,13 +47,7 @@ export interface UseReaderLibraryActionsOptions {
   appWindow: AppWindowLike;
   configHydrated: boolean;
   createPaperTaskState: CreatePaperTaskState;
-  findExistingMineruJson: (
-    item: WorkspaceItem,
-  ) => Promise<
-    Awaited<
-      ReturnType<typeof import('./readerLibraryPreview').readExistingMineruJson>
-    >
-  >;
+  findExistingMineruOutput: FindExistingMineruOutput;
   generateLibraryPreview: (
     item: WorkspaceItem,
     force?: boolean,
@@ -84,8 +79,8 @@ export interface UseReaderLibraryActionsOptions {
   summaryConfigured: boolean;
   syncLibraryParsedState: (
     item: WorkspaceItem,
-    jsonText: string,
-    jsonPath: string,
+    pages: MineruPage[],
+    path: string,
     status: string,
   ) => {
     pages: MineruPage[];
