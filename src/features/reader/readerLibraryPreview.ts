@@ -27,7 +27,6 @@ import { getFileNameFromPath } from '../../utils/text';
 import {
   buildMineruCachePaths,
   buildMineruSummaryCachePath,
-  buildMineruSummaryCachePathCandidates,
 } from '../../utils/mineruCache';
 import {
   type LibraryPreviewLoadResult,
@@ -36,11 +35,13 @@ import {
 } from './readerShared';
 import {
   isMineruHtmlDocument,
+  loadSavedSummaryCache,
   loadSavedMineruPages,
   mineruOutputCandidates,
   type MineruParseRequest,
   type SavedMineruPagesResult,
 } from './documentReaderCache';
+import { buildPaperSummarySourceKey } from './documentReaderSummarySource';
 import { writeTranslationCache } from './readerTranslationCache';
 
 type LocaleTextFn = (zh: string, en: string) => string;
@@ -55,6 +56,7 @@ type OutputSettings = Pick<ReaderSettings, 'autoLoadSiblingJson' | 'mineruCacheD
 type PreviewSummaryRequest = {
   summaryInputs: ReturnType<typeof buildSummaryBlockInputs>;
   sourceKey: string;
+  legacyKey: string;
   documentText: string;
   errorMessage: string;
 };
@@ -237,85 +239,56 @@ export async function buildLibraryPreviewSummaryRequest({
 }): Promise<PreviewSummaryRequest> {
   const summaryInputs = buildSummaryBlockInputs(blocks);
   const summaryLanguage = resolveSummaryOutputLanguage(settings);
+  const summarySourceMode = settings.summarySourceMode;
+  const prefix = [item.workspaceId, SUMMARY_PROMPT_VERSION, summaryLanguage, summarySourceMode].join('::');
 
-  if (settings.summarySourceMode === 'pdf-text') {
+  const unavailable = (errorMessage: string): PreviewSummaryRequest => ({
+    summaryInputs, sourceKey: '', legacyKey: '', documentText: '', errorMessage,
+  });
+  const ready = async (documentText: string, legacyKey: string): Promise<PreviewSummaryRequest> => ({
+    summaryInputs,
+    sourceKey: await buildPaperSummarySourceKey({
+      item, promptVersion: SUMMARY_PROMPT_VERSION, summaryLanguage, summarySourceMode,
+      documentText, blocks: summaryInputs,
+    }),
+    legacyKey,
+    documentText,
+    errorMessage: '',
+  });
+
+  if (summarySourceMode === 'pdf-text') {
     const pdfPath = item.localPdfPath?.trim() ?? '';
-    const sourceKey = `${item.workspaceId}::${SUMMARY_PROMPT_VERSION}::${summaryLanguage}::pdf-text::${pdfPath || 'no-pdf'}`;
-
     if (!pdfPath) {
-      return {
-        summaryInputs,
-        sourceKey,
-        documentText: '',
-        errorMessage: l(
-          '概览模式要求读取 PDF 文本，但当前文献没有可用 PDF。',
-          'Overview mode requires PDF text, but no PDF is available for the current document.',
-        ),
-      };
+      return unavailable(l(
+        '概览模式要求读取 PDF 文本，但当前文献没有可用 PDF。',
+        'Overview mode requires PDF text, but no PDF is available for the current document.',
+      ));
     }
 
     const pdfData = await readLocalBinaryFile(pdfPath);
     const documentText = await extractPdfTextByPdfJs(pdfData);
-
     if (!documentText.trim()) {
-      return {
-        summaryInputs,
-        sourceKey: `${sourceKey}::${pdfData.byteLength}`,
-        documentText: '',
-        errorMessage: l(
-          '未能从 PDF 中提取可用文本。',
-          'Failed to extract usable text from the PDF.',
-        ),
-      };
+      return unavailable(l('未能从 PDF 中提取可用文本。', 'Failed to extract usable text from the PDF.'));
     }
-
-    return {
-      summaryInputs,
-      sourceKey: `${sourceKey}::${pdfData.byteLength}`,
-      documentText,
-      errorMessage: '',
-    };
+    return ready(documentText, [prefix, pdfPath, pdfData.byteLength].join('::'));
   }
 
   for (const { path: candidatePath, format } of outputCandidates(item, settings)) {
     if (format !== 'markdown') continue;
-    try {
-      const documentText = await readLocalTextFileIfExists(candidatePath);
-      if (!documentText) continue;
-
-      if (documentText.trim() && !isMineruHtmlDocument(documentText)) {
-        return {
-          summaryInputs,
-          sourceKey: `${item.workspaceId}::${SUMMARY_PROMPT_VERSION}::${summaryLanguage}::mineru-markdown::${candidatePath}::${blocks.length}`,
-          documentText,
-          errorMessage: '',
-        };
-      }
-    } catch {
-      continue;
+    const text = await readLocalTextFileIfExists(candidatePath).catch(() => null);
+    if (text?.trim() && !isMineruHtmlDocument(text)) {
+      return ready(text, [prefix, candidatePath, blocks.length].join('::'));
     }
   }
 
   const documentText = buildMineruMarkdownDocument(blocks);
-
   if (!documentText.trim()) {
-    return {
-      summaryInputs,
-      sourceKey: `${item.workspaceId}::${SUMMARY_PROMPT_VERSION}::${summaryLanguage}::mineru-markdown::empty`,
-      documentText: '',
-      errorMessage: l(
-        '未能生成可用的 MinerU Markdown 内容。',
-        'Failed to generate usable MinerU Markdown content.',
-      ),
-    };
+    return unavailable(l(
+      '未能生成可用的 MinerU Markdown 内容。',
+      'Failed to generate usable MinerU Markdown content.',
+    ));
   }
-
-  return {
-    summaryInputs,
-    sourceKey: `${item.workspaceId}::${SUMMARY_PROMPT_VERSION}::${summaryLanguage}::mineru-markdown::blocks::${blocks.length}`,
-    documentText,
-    errorMessage: '',
-  };
+  return ready(documentText, [prefix, 'blocks', blocks.length].join('::'));
 }
 
 export async function readSavedPreviewSummary({
@@ -327,39 +300,9 @@ export async function readSavedPreviewSummary({
   mineruCacheDir: string;
   sourceKey: string;
 }): Promise<PaperSummary | null> {
-  if (!mineruCacheDir.trim() || !sourceKey.trim()) {
-    return null;
-  }
-
-  const candidatePaths = buildMineruSummaryCachePathCandidates(
-    mineruCacheDir.trim(),
-    item,
-    sourceKey,
-  );
-
-  for (const candidatePath of candidatePaths) {
-    try {
-      const raw = await readLocalTextFileIfExists(candidatePath);
-      if (!raw) continue;
-
-      const parsed = JSON.parse(raw) as Partial<SummaryCacheEnvelope>;
-
-      if (
-        !parsed ||
-        typeof parsed !== 'object' ||
-        parsed.sourceKey !== sourceKey ||
-        !parsed.summary
-      ) {
-        continue;
-      }
-
-      return parsed.summary as PaperSummary;
-    } catch {
-      continue;
-    }
-  }
-
-  return null;
+  return loadSavedSummaryCache({
+    item, mineruCacheDir, sourceKey, readText: readLocalTextFileIfExists,
+  });
 }
 
 export async function writePreviewSummaryCache({

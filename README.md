@@ -56,6 +56,8 @@ In a library batch, **Pause** holds new submissions and **Cancel** drops pending
 
 Batch overviews can use lightweight Markdown without a separate JSON result. They use the same source selection and saved overview checks as individual previews. If you enable automatic overviews, the selected document content can be sent to the configured model. Pause or cancel while files are being read to hold or stop new model calls. Requests already submitted can finish. Use a manual batch to retry a failed submission.
 
+**Overview freshness.** The reader and library check a SHA-256 digest of the selected text, paper identity, title, authors, year, source mode, output language and prompt version. Reopening a paper or asking for an overview rechecks the source, even when a replacement has the same filename and length. A detected legacy cache or conflicting reading history pauses automatic generation. Check the selected source and generate manually. Older cache files stay on disk. This checks the text used for the overview, so a stale MinerU extraction still needs to be reviewed separately.
+
 <p align="center">
   <img src="./docs/assets/fork-library-grid.png" alt="PaperQuay card view with covers rendered from the first page of demo PDFs" width="960">
 </p>

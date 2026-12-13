@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { mineruStateMessage, runMineruParse } from './mineruOcrFallback';
 import { resolveSummaryOutputLanguage } from '../../services/summaryLanguage';
@@ -67,6 +67,7 @@ export function useReaderLibraryBatchActions({
   const autoSummaryAttemptedRef = useRef<Set<string>>(new Set());
   const batchMineruRunningRef = useRef(false);
   const batchSummaryRunningRef = useRef(false);
+  const batchSummaryAutomaticRef = useRef(false);
   const batchMineruPausedRef = useRef(false);
   const batchSummaryPausedRef = useRef(false);
   const batchMineruCancelRequestedRef = useRef(false);
@@ -467,6 +468,7 @@ export function useReaderLibraryBatchActions({
       }
 
       batchSummaryRunningRef.current = true;
+      batchSummaryAutomaticRef.current = auto;
       batchSummaryPausedRef.current = false;
       batchSummaryCancelRequestedRef.current = false;
       setBatchSummaryRunning(true);
@@ -551,6 +553,7 @@ export function useReaderLibraryBatchActions({
 
               const outcome = await generateLibraryPreview(candidate.item, false, {
                 allowGenerate: true,
+                automatic: auto,
                 canSubmit: async () => {
                   if (await waitForResumeOrCancel()) return false;
                   remember(candidate);
@@ -588,6 +591,7 @@ export function useReaderLibraryBatchActions({
         const wasCancelled = batchSummaryCancelRequestedRef.current;
         if (wasCancelled) candidates.forEach(remember);
         batchSummaryRunningRef.current = false;
+        batchSummaryAutomaticRef.current = false;
         batchSummaryPausedRef.current = false;
         setBatchSummaryRunning(false);
         setBatchSummaryPaused(false);
@@ -761,6 +765,14 @@ export function useReaderLibraryBatchActions({
     settings.autoMineruParse,
     settings.mineruCacheDir,
   ]);
+
+  useLayoutEffect(() => {
+    // canSubmit checks this flag after local reads and before handing text
+    // to the model. Turning off automation does not cancel a manual batch.
+    if (batchSummaryAutomaticRef.current && (!settings.autoGenerateSummary || !summaryConfigured)) {
+      handleCancelBatchSummary();
+    }
+  }, [handleCancelBatchSummary, settings.autoGenerateSummary, summaryConfigured]);
 
   useEffect(() => {
     autoSummaryAttemptedRef.current.clear();

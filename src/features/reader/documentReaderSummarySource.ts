@@ -1,7 +1,10 @@
 import type {
+  PaperHistoryRecord,
+  PaperSummary,
   PdfSource,
   PositionedMineruBlock,
   ReaderSettings,
+  SummaryBlockInput,
   WorkspaceItem,
 } from '../../types/reader.ts';
 import {
@@ -9,6 +12,7 @@ import {
   guessSiblingMarkdownPath,
 } from '../../utils/mineruCache.ts';
 import { getPdfSourceSignature } from '../pdf/pdfDocumentSource.ts';
+import { isMineruHtmlDocument } from './documentReaderCache.ts';
 
 type ReadLocalTextFileIfExists = (path: string) => Promise<string | null>;
 type BuildMineruMarkdownDocument = (
@@ -17,7 +21,73 @@ type BuildMineruMarkdownDocument = (
 ) => string;
 type Localize = (zh: string, en: string) => string;
 
-export function buildPaperSummarySourceKey({
+// Hash exactly the context selected by documentContext() in aiCommands.cjs.
+// A path, a file length and a block count can all survive a document edit.
+export async function buildPaperSummarySourceKey({
+  item,
+  promptVersion,
+  summaryLanguage,
+  summarySourceMode,
+  documentText,
+  blocks,
+}: {
+  item: WorkspaceItem;
+  promptVersion: string;
+  summaryLanguage: string;
+  summarySourceMode: ReaderSettings['summarySourceMode'];
+  documentText: string;
+  blocks: SummaryBlockInput[];
+}): Promise<string> {
+  const text = documentText || blocks.map((block) => block.text).join('\n\n');
+  if (!text.trim()) return '';
+
+  const input = JSON.stringify([
+    item.workspaceId, item.itemKey, promptVersion, summarySourceMode, summaryLanguage,
+    item.title, item.creators || null, item.year || null, text,
+  ]);
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input));
+  return 'overview-v2:' + Array.from(new Uint8Array(digest), (n) => n.toString(16).padStart(2, '0')).join('');
+}
+
+export async function resolveCachedOverview({
+  sourceKey,
+  legacyKey,
+  history,
+  memory,
+  read,
+  automatic,
+}: {
+  sourceKey: string;
+  legacyKey: string;
+  history: Pick<PaperHistoryRecord, 'paperSummary' | 'paperSummarySourceKey'> | null;
+  memory?: { summary: PaperSummary | null; sourceKey: string } | null;
+  read: (key: string) => Promise<PaperSummary | null>;
+  automatic: boolean;
+}): Promise<{ summary: PaperSummary | null; needsReview: boolean }> {
+  if (!sourceKey) return { summary: null, needsReview: true };
+
+  const summary =
+    (memory?.sourceKey === sourceKey && memory.summary) ||
+    (history?.paperSummarySourceKey === sourceKey && history.paperSummary) ||
+    await read(sourceKey);
+
+  // Older caches can block an automatic resubmission. They can never supply
+  // the overview because they do not prove which text the model saw.
+  const needsReview = automatic && !summary && Boolean(
+    memory?.summary || history?.paperSummary || (legacyKey && await read(legacyKey)),
+  );
+  return { summary, needsReview };
+}
+
+export function overviewReviewMessage(l: Localize) {
+  return l(
+    '无法确认已有概览与当前内容一致。请核对来源后手动生成概览。',
+    'The saved overview could not be verified. Check the source and generate the overview manually.',
+  );
+}
+
+// Used only to detect a pre-upgrade cache, never to restore or save content.
+export function buildLegacyReaderSummaryKey({
   item,
   promptVersion,
   summaryLanguage,
@@ -111,7 +181,7 @@ export async function loadMineruMarkdownDocument({
       const markdownText = await readText(candidatePath);
       if (!markdownText) continue;
 
-      if (markdownText.trim()) {
+      if (markdownText.trim() && !isMineruHtmlDocument(markdownText)) {
         return markdownText;
       }
     } catch {

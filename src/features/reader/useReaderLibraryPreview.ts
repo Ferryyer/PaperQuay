@@ -1,6 +1,8 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type Dispatch,
@@ -42,6 +44,7 @@ import {
   writeMineruParseCache,
   writePreviewSummaryCache,
 } from './readerLibraryPreview';
+import { overviewReviewMessage, resolveCachedOverview } from './documentReaderSummarySource';
 import { countTranslatedBlocks } from './readerTranslation';
 import { readTranslationCache } from './readerTranslationCache';
 import type {
@@ -455,6 +458,7 @@ export function useReaderLibraryPreview({
       path: string,
       status: string,
     ) => {
+      libraryPreviewRequestIdRef.current[item.workspaceId] = (libraryPreviewRequestIdRef.current[item.workspaceId] ?? 0) + 1;
       const blocks = flattenMineruPages(pages);
       const currentJsonName = getFileNameFromPath(path);
       const currentPdfName = item.localPdfPath
@@ -479,8 +483,8 @@ export function useReaderLibraryPreview({
             currentPdfName,
             currentJsonName,
             statusMessage: status,
-            sourceKey:
-              previousState.sourceKey || `${item.workspaceId}::${currentJsonName}::${blocks.length}`,
+            summary: null,
+            sourceKey: '',
           },
         };
       });
@@ -545,6 +549,32 @@ export function useReaderLibraryPreview({
     [settings.mineruCacheDir],
   );
 
+  // A paused worker may hold an old callback after the overview settings
+  // change. Discard those reads and any late response for the old selection.
+  const selection = useMemo(() => ({}), [
+    settings.autoLoadSiblingJson, settings.mineruCacheDir, settings.summaryOutputLanguage,
+    settings.summarySourceMode, settings.uiLanguage,
+  ]);
+  const selectionRef = useRef<object | null>(selection);
+  useLayoutEffect(() => {
+    if (selectionRef.current !== selection) {
+      selectionRef.current = selection;
+      setLibraryPreviewStates((current) => Object.fromEntries(
+        Object.entries(current).map(([id, previous]) => {
+          const overview = previous.operation?.kind === 'overview';
+          return [id, {
+            ...previous,
+            summary: null,
+            sourceKey: '',
+            loading: overview || !previous.operation ? false : previous.loading,
+            operation: overview ? null : previous.operation,
+          }];
+        }),
+      ));
+    }
+    return () => { selectionRef.current = null; };
+  }, [selection]);
+
   const generateLibraryPreview = useCallback(
     async (
       item: WorkspaceItem,
@@ -554,37 +584,17 @@ export function useReaderLibraryPreview({
       const allowGenerate = options?.allowGenerate ?? true;
       const cachedState = libraryPreviewStates[item.workspaceId];
 
-      if (!force && cachedState) {
-        if (cachedState.loading || cachedState.summary) {
-          return 'loaded';
-        }
-
-        if (cachedState.hasBlocks && !allowGenerate) {
-          setLibraryPreviewStates((current) => ({
-            ...current,
-            [item.workspaceId]: {
-              ...cachedState,
-              loading: false,
-              error: '',
-              statusMessage:
-                cachedState.statusMessage ||
-                l(
-                  '结构化内容已就绪，可以手动生成概览。',
-                  'Structured content is ready. You can generate the overview manually.',
-                ),
-            },
-          }));
-          return 'loaded';
-        }
-      }
+      if (selectionRef.current !== selection || (!force && cachedState?.loading)) return 'skipped';
 
       const requestId = (libraryPreviewRequestIdRef.current[item.workspaceId] ?? 0) + 1;
       libraryPreviewRequestIdRef.current[item.workspaceId] = requestId;
+      const isCurrent = () =>
+        selectionRef.current === selection && libraryPreviewRequestIdRef.current[item.workspaceId] === requestId;
 
       setLibraryPreviewStates((current) => ({
         ...current,
         [item.workspaceId]: {
-          summary: force ? null : current[item.workspaceId]?.summary ?? null,
+          summary: null,
           loading: true,
           error: '',
           operation: allowGenerate
@@ -620,17 +630,23 @@ export function useReaderLibraryPreview({
           documentText,
           errorMessage,
         } = summaryRequest;
-        const historySummary =
-          loadPaperHistory(item.workspaceId)?.paperSummarySourceKey === sourceKey
-            ? loadPaperHistory(item.workspaceId)?.paperSummary ?? null
-            : null;
-        const cachedSummary = force ? null : await tryLoadSavedPreviewSummary(item, sourceKey);
+        const { summary: cachedSummary, needsReview } = force
+          ? { summary: null, needsReview: false }
+          : await resolveCachedOverview({
+              sourceKey,
+              legacyKey: summaryRequest.legacyKey,
+              history: loadPaperHistory(item.workspaceId),
+              memory: cachedState,
+              read: (key) => tryLoadSavedPreviewSummary(item, key),
+              automatic: Boolean(options?.automatic),
+            });
 
-        if (libraryPreviewRequestIdRef.current[item.workspaceId] !== requestId) {
+        if (!isCurrent()) {
           return 'skipped';
         }
 
-        if (errorMessage && !documentText.trim() && summaryInputs.length === 0) {
+        if (errorMessage || needsReview) {
+          const message = errorMessage || overviewReviewMessage(l);
           setLibraryPreviewStates((current) => ({
             ...current,
             [item.workspaceId]: {
@@ -638,45 +654,17 @@ export function useReaderLibraryPreview({
               loading: false,
               error: '',
               operation: allowGenerate
-                ? createPaperTaskState('overview', 'error', errorMessage, 100, 100)
+                ? createPaperTaskState('overview', 'error', message, 100, 100)
                 : current[item.workspaceId]?.operation ?? null,
-              hasBlocks: false,
-              blockCount: 0,
+              hasBlocks: previewContext.blocks.length > 0,
+              blockCount: previewContext.blocks.length,
               currentPdfName: previewContext.currentPdfName,
               currentJsonName: previewContext.currentJsonName,
-              statusMessage: errorMessage,
+              statusMessage: message,
               sourceKey,
             },
           }));
           return 'skipped';
-        }
-
-        if (!force && historySummary) {
-          setLibraryPreviewStates((current) => ({
-            ...current,
-            [item.workspaceId]: {
-              summary: historySummary,
-              loading: false,
-              error: '',
-              operation: allowGenerate
-                ? createPaperTaskState(
-                    'overview',
-                    'success',
-                    l('已从阅读历史恢复概览', 'Overview restored from reading history'),
-                    100,
-                    100,
-                  )
-                : current[item.workspaceId]?.operation ?? null,
-              hasBlocks: Boolean(documentText.trim()) || previewContext.blocks.length > 0,
-              blockCount: previewContext.blocks.length,
-              currentPdfName: previewContext.currentPdfName,
-              currentJsonName: previewContext.currentJsonName,
-              statusMessage: l('已从阅读历史恢复概览', 'Overview restored from reading history'),
-              sourceKey,
-            },
-          }));
-          void persistNativeLibraryOverview(item, historySummary, sourceKey).catch(() => undefined);
-          return 'loaded';
         }
 
         if (!force && cachedSummary) {
@@ -705,6 +693,30 @@ export function useReaderLibraryPreview({
           }));
           void persistNativeLibraryOverview(item, cachedSummary, sourceKey).catch(() => undefined);
           return 'loaded';
+        }
+
+        if (!allowGenerate) {
+          setLibraryPreviewStates((current) => ({
+            ...current,
+            [item.workspaceId]: {
+              summary: null,
+              loading: false,
+              error: '',
+              operation: current[item.workspaceId]?.operation ?? null,
+              hasBlocks: Boolean(documentText.trim()) || previewContext.blocks.length > 0,
+              blockCount: previewContext.blocks.length,
+              currentPdfName: previewContext.currentPdfName,
+              currentJsonName: previewContext.currentJsonName,
+              statusMessage: previewContext.blocks.length > 0
+                ? l(
+                    '结构化内容已就绪，可以手动生成概览。',
+                    'Structured content is ready. You can generate the overview manually.',
+                  )
+                : previewContext.statusMessage,
+              sourceKey,
+            },
+          }));
+          return 'skipped';
         }
 
         if (!summaryModelPreset || !summaryModelPreset.apiKey.trim() || !summaryModelPreset.baseUrl.trim()) {
@@ -742,53 +754,9 @@ export function useReaderLibraryPreview({
           return 'skipped';
         }
 
-        if (!force && cachedState?.summary && cachedState.sourceKey === sourceKey) {
-          setLibraryPreviewStates((current) => ({
-            ...current,
-            [item.workspaceId]: {
-              ...cachedState,
-              loading: false,
-              operation: allowGenerate
-                ? createPaperTaskState(
-                    'overview',
-                    'success',
-                    l('已加载当前概览', 'Loaded the current overview'),
-                    100,
-                    100,
-                  )
-                : cachedState.operation ?? null,
-            },
-          }));
-          return 'loaded';
-        }
-
-        if (!allowGenerate) {
-          setLibraryPreviewStates((current) => ({
-            ...current,
-            [item.workspaceId]: {
-              summary: null,
-              loading: false,
-              error: '',
-              operation: current[item.workspaceId]?.operation ?? null,
-              hasBlocks: Boolean(documentText.trim()) || previewContext.blocks.length > 0,
-              blockCount: previewContext.blocks.length,
-              currentPdfName: previewContext.currentPdfName,
-              currentJsonName: previewContext.currentJsonName,
-              statusMessage: previewContext.blocks.length > 0
-                ? l(
-                    '结构化内容已就绪，可以手动生成概览。',
-                    'Structured content is ready. You can generate the overview manually.',
-                  )
-                : previewContext.statusMessage,
-              sourceKey,
-            },
-          }));
-          return 'skipped';
-        }
-
         if (options?.canSubmit) {
           const allowed = await options.canSubmit();
-          if (libraryPreviewRequestIdRef.current[item.workspaceId] !== requestId) {
+          if (!isCurrent()) {
             return 'skipped';
           }
           if (!allowed) {
@@ -835,11 +803,12 @@ export function useReaderLibraryPreview({
           documentText,
         });
 
-        if (libraryPreviewRequestIdRef.current[item.workspaceId] !== requestId) {
+        if (!isCurrent()) {
           return 'skipped';
         }
 
         await savePreviewSummary(item, sourceKey, summary).catch(() => undefined);
+        if (!isCurrent()) return 'skipped';
 
         setLibraryPreviewStates((current) => ({
           ...current,
@@ -865,7 +834,7 @@ export function useReaderLibraryPreview({
         void persistNativeLibraryOverview(item, summary, sourceKey).catch(() => undefined);
         return 'generated';
       } catch (nextError) {
-        if (libraryPreviewRequestIdRef.current[item.workspaceId] !== requestId) {
+        if (!isCurrent()) {
           return 'skipped';
         }
 
@@ -910,6 +879,7 @@ export function useReaderLibraryPreview({
       persistNativeLibraryOverview,
       resolveLibraryPreviewSummaryRequest,
       savePreviewSummary,
+      selection,
       setPreferencesOpen,
       setPreferredPreferencesSection,
       settings,
@@ -930,7 +900,7 @@ export function useReaderLibraryPreview({
     }
 
     void generateLibraryPreviewRef.current(selectedLibraryItem, false, { allowGenerate: false });
-  }, [activeTabId, selectedLibraryItem]);
+  }, [activeTabId, selectedLibraryItem, selection]);
 
   return {
     findExistingMineruOutput,

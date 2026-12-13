@@ -301,7 +301,10 @@ export function loadPaperHistory(workspaceId: string): PaperHistoryRecord | null
   return loadPaperHistoryMap()[workspaceId] ?? null;
 }
 
-export function savePaperHistory(record: PaperHistoryRecord): PaperHistoryRecord {
+export function savePaperHistory(
+  record: PaperHistoryRecord,
+  { preserveOverview = false } = {},
+): PaperHistoryRecord {
   const currentMap = loadPaperHistoryMap();
   const normalizedSessions = record.qaSessions.map(stripSessionForHistory);
   const normalizedAnnotations = record.annotations.map(stripAnnotationForHistory);
@@ -310,8 +313,13 @@ export function savePaperHistory(record: PaperHistoryRecord): PaperHistoryRecord
     normalizedSessions.some((session) => session.id === record.selectedQaSessionId)
       ? record.selectedQaSessionId
       : normalizedSessions[0]?.id ?? null;
+  // Scrolling or closing the reader while checking the source must not erase
+  // the only copy of an older overview or attach it to an unchecked key.
+  const previous = preserveOverview ? currentMap[record.workspaceId] : null;
   const sanitizedRecord: PaperHistoryRecord = {
     ...record,
+    paperSummary: previous?.paperSummary ?? record.paperSummary,
+    paperSummarySourceKey: previous?.paperSummarySourceKey ?? record.paperSummarySourceKey,
     version: PAPER_HISTORY_VERSION,
     selectedQaSessionId,
     pdfScrollPositions: normalizePdfScrollPositions(record.pdfScrollPositions),

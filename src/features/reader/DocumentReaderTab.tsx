@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import ReaderWorkspace from './ReaderWorkspace';
 import {
   captureSystemScreenshot,
@@ -178,7 +178,10 @@ import {
   resolveSavedPdfPath,
 } from './documentReaderCache';
 import {
+  buildLegacyReaderSummaryKey,
   buildPaperSummarySourceKey,
+  overviewReviewMessage,
+  resolveCachedOverview,
   loadMineruMarkdownDocument,
 } from './documentReaderSummarySource';
 import { buildReaderAssistantSidebarProps } from './readerAssistantSidebarProps';
@@ -353,7 +356,7 @@ function DocumentReaderTab({
   const selectedQaSessionIdRef = useRef(selectedQaSessionId);
   const selectedQaPresetIdRef = useRef(selectedQaPresetId);
   const autoTranslatedSelectionKeyRef = useRef('');
-  const autoSummarySourceKeyRef = useRef('');
+  const attemptedOverviewRef = useRef<'restore' | 'auto' | 'manual' | null>(null);
   const pendingHistoryActiveBlockIdRef = useRef<string | null>(null);
   const pdfTextCacheRef = useRef<{
     key: string;
@@ -384,10 +387,8 @@ function DocumentReaderTab({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [statusMessage, setStatusMessage] = useState(() => l('就绪', 'Ready'));
-  const [paperSummary, setPaperSummary] = useState<PaperSummary | null>(null);
   const [paperSummaryLoading, setPaperSummaryLoading] = useState(false);
   const [paperSummaryError, setPaperSummaryError] = useState('');
-  const [paperSummarySourceKey, setPaperSummarySourceKey] = useState('');
   const [libraryOperation, setLibraryOperation] = useState<LiteraturePaperTaskState | null>(null);
   const [capturingScreenshot, setCapturingScreenshot] = useState(false);
   const [selectedExcerpt, setSelectedExcerpt] = useState<SelectedExcerpt | null>(null);
@@ -472,6 +473,11 @@ function DocumentReaderTab({
       summaryModelPreset.baseUrl.trim() &&
       summaryModelPreset.model.trim(),
   );
+  const allowAutoOverview = settings.autoGenerateSummary && summaryConfigured;
+  const allowAutoOverviewRef = useRef(allowAutoOverview);
+  useLayoutEffect(() => {
+    allowAutoOverviewRef.current = allowAutoOverview;
+  }, [allowAutoOverview]);
   const qaConfigured = Boolean(
     activeQaPreset?.apiKey.trim() &&
       activeQaPreset.baseUrl.trim() &&
@@ -546,6 +552,51 @@ function DocumentReaderTab({
   selectedQaSessionIdRef.current = selectedQaSessionId;
   selectedQaPresetIdRef.current = selectedQaPresetId;
 
+  // This identity only schedules local validation. Never use it as proof
+  // that the text is unchanged, or write a path/URL as a new cache key.
+  const summaryLanguage = resolveSummaryOutputLanguage(settings);
+  const summaryMode = settings.summarySourceMode;
+  const overviewBlocks = summaryMode === 'mineru-markdown' ? flatBlocks : null;
+  const overviewPath = overviewBlocks ? mineruPath : '';
+  const overviewName = overviewBlocks ? currentJsonName : '';
+  const overviewSource = useMemo(() => ({
+    legacyKey: buildLegacyReaderSummaryKey({
+      item: currentDocument,
+      promptVersion: SUMMARY_PROMPT_VERSION,
+      summaryLanguage,
+      summarySourceMode: summaryMode,
+      pdfSource,
+      pdfPath,
+      currentPdfName,
+      mineruPath: overviewPath,
+      currentJsonName: overviewName,
+      blockCount: overviewBlocks?.length ?? 0,
+    }),
+  }), [
+    currentDocument, document.workspaceId, document.attachmentKey, summaryLanguage, summaryMode, pdfSource, pdfPath,
+    currentPdfName, overviewBlocks, overviewPath, overviewName, settings.mineruCacheDir,
+  ]);
+  const [verifiedOverview, setVerifiedOverview] = useState<{
+    source: typeof overviewSource;
+    summary: PaperSummary;
+    sourceKey: string;
+  } | null>(null);
+  const currentOverview = verifiedOverview?.source === overviewSource ? verifiedOverview : null;
+  const paperSummary = currentOverview?.summary ?? null;
+  const paperSummarySourceKey = currentOverview?.sourceKey ?? '';
+
+  useLayoutEffect(() => {
+    setVerifiedOverview(null);
+    setPaperSummaryLoading(false);
+    setPaperSummaryError('');
+    setLibraryOperation((state) => state?.kind === 'overview' ? null : state);
+    return () => {
+      // Invalidate work that is still reading, hashing or waiting for the model.
+      summaryRequestIdRef.current += 1;
+      attemptedOverviewRef.current = null;
+    };
+  }, [overviewSource]);
+
   const saveCurrentPaperHistory = useCallback(
     (
       nextPdfScrollPositions = pdfScrollPositionsRef.current,
@@ -582,7 +633,7 @@ function DocumentReaderTab({
         workspaceNoteMarkdown: '',
         annotations,
         qaSessions: qaSessionsRef.current,
-      });
+      }, { preserveOverview: !paperSummary });
     },
     [
       activeBlockId,
@@ -730,34 +781,7 @@ function DocumentReaderTab({
     [flatBlocks],
   );
 
-  const paperSummaryNextSourceKey = useMemo(() => {
-    return buildPaperSummarySourceKey({
-      item: currentDocument,
-      promptVersion: SUMMARY_PROMPT_VERSION,
-      summaryLanguage: resolveSummaryOutputLanguage(settings),
-      summarySourceMode: settings.summarySourceMode,
-      pdfSource,
-      pdfPath,
-      currentPdfName,
-      mineruPath,
-      currentJsonName,
-      blockCount: flatBlocks.length,
-    });
-  }, [
-    currentDocument,
-    currentJsonName,
-    currentPdfName,
-    flatBlocks.length,
-    mineruPath,
-    pdfSource,
-    pdfPath,
-    settings.summaryOutputLanguage,
-    settings.summarySourceMode,
-    settings.uiLanguage,
-  ]);
-  const libraryPreviewSourceKey =
-    paperSummarySourceKey ||
-    paperSummaryNextSourceKey ||
+  const libraryPreviewSourceKey = paperSummarySourceKey ||
     `${currentDocument.workspaceId}::preview::${currentJsonName}::${flatBlocks.length}`;
 
   useEffect(() => {
@@ -814,12 +838,12 @@ function DocumentReaderTab({
     setBlockScrollSignal(0);
     pdfScrollPositionsRef.current = {};
     pdfReadingHeatmapsRef.current = {};
-    setPaperSummary(null);
+    setVerifiedOverview(null);
     setPaperSummaryLoading(false);
     setPaperSummaryError('');
-    setPaperSummarySourceKey('');
+    summaryRequestIdRef.current += 1;
     setLibraryOperation(null);
-    autoSummarySourceKeyRef.current = '';
+    attemptedOverviewRef.current = null;
     setSelectedAnnotationId(null);
     setCapturingScreenshot(false);
     setSelectedExcerpt(null);
@@ -1641,7 +1665,9 @@ function DocumentReaderTab({
         );
       }
 
-      const documentText = await loadCachedPdfDocumentText();
+      // A file can be replaced in place during a reading session.
+      const bytes = await loadPdfBinary(pdfSource);
+      const documentText = bytes ? await extractPdfTextByPdfJs(bytes) : '';
 
       if (!documentText.trim()) {
         throw new Error(
@@ -1663,7 +1689,6 @@ function DocumentReaderTab({
       documentText: await loadMineruMarkdownForSummary(),
     };
   }, [
-    loadCachedPdfDocumentText,
     loadMineruMarkdownForSummary,
     pdfSource,
     settings.summarySourceMode,
@@ -1798,104 +1823,77 @@ function DocumentReaderTab({
   ]);
 
   const handleGeneratePaperSummary = useCallback(
-    async (openPreferencesOnMissingKey = true) => {
-      if (paperSummaryLoading || isPaperTaskRunning(libraryOperation, 'overview')) {
-        return;
-      }
+    async (intent: 'manual' | 'auto' | 'restore' = 'manual') => {
+      if (paperSummaryLoading || isPaperTaskRunning(libraryOperation, 'overview')) return;
+      if (!currentDocument) return;
 
-      if (!currentDocument) {
-        return;
-      }
-
-      if (settings.summarySourceMode === 'mineru-markdown' && summaryBlockInputs.length === 0) {
-        setPaperSummary(null);
-        const message = lRef.current(
-          '请先加载 MinerU JSON，再基于 MinerU Markdown 生成概览。',
-          'Load a MinerU JSON file before generating an overview from MinerU Markdown.',
-        );
-        setPaperSummaryError(message);
-        setStatusMessage(lRef.current('请先加载 MinerU JSON 后再生成概览', 'Load MinerU JSON before generating the overview'));
-        updateLibraryOperation('overview', 'error', message, 100, 100);
-        return;
-      }
-
-      if (!summaryModelPreset || !summaryModelPreset.baseUrl.trim()) {
-        setPaperSummary(null);
-        const message = lRef.current(
-          '请先在设置中填写概览模型的 OpenAI 兼容 Base URL。',
-          'Configure the overview model OpenAI-compatible Base URL in Settings first.',
-        );
-        setPaperSummaryError(message);
-        setStatusMessage(lRef.current('缺少概览接口 Base URL', 'Missing overview Base URL'));
-        updateLibraryOperation('overview', 'error', message, 100, 100);
-
-        if (openPreferencesOnMissingKey) {
-          onOpenPreferences();
-        }
-
-        return;
-      }
-
-      if (!summaryModelPreset || !summaryModelPreset.apiKey.trim()) {
-        setStatusMessage(lRef.current('缺少概览接口 API Key', 'Missing overview API key'));
-        setPaperSummary(null);
-        const message = lRef.current(
-          '请先在设置中填写概览模型的 API Key。',
-          'Configure the overview model API key in Settings first.',
-        );
-        setPaperSummaryError(message);
-        updateLibraryOperation('overview', 'error', message, 100, 100);
-
-        if (openPreferencesOnMissingKey) {
-          onOpenPreferences();
-        }
-
-        return;
-      }
-
-      if (!summaryModelPreset || !summaryModelPreset.model.trim()) {
-        setPaperSummary(null);
-        const message = lRef.current(
-          '请先在设置中填写概览模型名称。',
-          'Configure the overview model name in Settings first.',
-        );
-        setPaperSummaryError(message);
-        setStatusMessage(lRef.current('缺少概览模型名称', 'Missing overview model name'));
-        updateLibraryOperation('overview', 'error', message, 100, 100);
-
-        if (openPreferencesOnMissingKey) {
-          onOpenPreferences();
-        }
-
-        return;
-      }
-
-      const requestId = summaryRequestIdRef.current + 1;
-      summaryRequestIdRef.current = requestId;
-
+      attemptedOverviewRef.current = intent;
+      const requestId = ++summaryRequestIdRef.current;
+      const stillCurrent = () => summaryRequestIdRef.current === requestId;
+      const checking = lRef.current('正在核对论文概览来源…', 'Checking the overview source...');
       setPaperSummaryLoading(true);
       setPaperSummaryError('');
-      const runningMessage = lRef.current('正在生成论文概览…', 'Generating the paper overview...');
-      setStatusMessage(runningMessage);
-      updateLibraryOperation('overview', 'running', runningMessage, 25, 100);
+      if (intent !== 'restore') {
+        setStatusMessage(checking);
+        updateLibraryOperation('overview', 'running', checking, 25, 100);
+      }
 
       try {
-        const summaryRequest = await resolveSummaryRequest();
-        const cachedSummary = await tryLoadSavedSummary(currentDocument, paperSummaryNextSourceKey);
+        if (summaryMode === 'mineru-markdown' && summaryBlockInputs.length === 0) {
+          throw new Error(lRef.current(
+            '请先加载 MinerU JSON 或 Markdown 后再生成概览。',
+            'Load MinerU JSON or Markdown before generating the overview.',
+          ));
+        }
 
-        if (cachedSummary) {
-          if (summaryRequestIdRef.current !== requestId) {
-            return;
-          }
+        const request = await resolveSummaryRequest();
+        if (!stillCurrent()) return;
+        const sourceKey = await buildPaperSummarySourceKey({
+          item: currentDocument,
+          promptVersion: SUMMARY_PROMPT_VERSION,
+          summaryLanguage,
+          summarySourceMode: summaryMode,
+          ...request,
+        });
+        if (!stillCurrent()) return;
+        const cached = await resolveCachedOverview({
+          sourceKey,
+          legacyKey: overviewSource.legacyKey,
+          history: loadPaperHistory(currentDocument.workspaceId),
+          memory: currentOverview,
+          read: (key) => tryLoadSavedSummary(currentDocument, key),
+          automatic: intent !== 'manual',
+        });
+        if (!stillCurrent()) return;
 
-          setPaperSummary(cachedSummary);
-          setPaperSummarySourceKey(paperSummaryNextSourceKey);
-          const successMessage = lRef.current('已从本地缓存恢复论文概览', 'Restored the paper overview from the local cache');
-          setStatusMessage(successMessage);
-          updateLibraryOperation('overview', 'success', successMessage, 100, 100);
+        if (cached.summary) {
+          setVerifiedOverview({ source: overviewSource, sourceKey, summary: cached.summary });
+          const message = lRef.current('已核对并恢复论文概览', 'Verified and restored the paper overview');
+          setStatusMessage(message);
+          if (intent !== 'restore') updateLibraryOperation('overview', 'success', message, 100, 100);
           return;
         }
 
+        setVerifiedOverview(null);
+        if (cached.needsReview) throw new Error(overviewReviewMessage(lRef.current));
+        if (intent === 'restore') return;
+        if (intent === 'auto' && !allowAutoOverviewRef.current) {
+          attemptedOverviewRef.current = 'restore';
+          setLibraryOperation((state) => state?.kind === 'overview' ? null : state);
+          setStatusMessage(lRef.current('已取消自动概览', 'Automatic overview cancelled'));
+          return;
+        }
+        if (!summaryModelPreset || !summaryConfigured) {
+          if (intent === 'manual') onOpenPreferences();
+          throw new Error(lRef.current(
+            '请先在设置中填写概览模型的 Base URL、模型名称和 API Key。',
+            'Configure the overview model base URL, model name and API key in Settings.',
+          ));
+        }
+
+        const generating = lRef.current('正在生成论文概览…', 'Generating the paper overview...');
+        setStatusMessage(generating);
+        updateLibraryOperation('overview', 'running', generating, 55, 100);
         const summary = await summarizeDocumentOpenAICompatible({
           baseUrl: summaryModelPreset.baseUrl,
           apiKey: summaryModelPreset.apiKey.trim(),
@@ -1906,56 +1904,34 @@ function DocumentReaderTab({
           title: currentDocument.title,
           authors: currentDocument.creators || undefined,
           year: currentDocument.year || undefined,
-          outputLanguage: resolveSummaryOutputLanguage(settings),
-          blocks: summaryRequest.blocks,
-          documentText: summaryRequest.documentText,
+          outputLanguage: summaryLanguage,
+          ...request,
         });
 
-        if (summaryRequestIdRef.current !== requestId) {
-          return;
-        }
-
-        setPaperSummary(summary);
-        setPaperSummarySourceKey(paperSummaryNextSourceKey);
-        await saveSummaryCache(currentDocument, paperSummaryNextSourceKey, summary).catch(
-          () => undefined,
-        );
+        if (!stillCurrent()) return;
+        setVerifiedOverview({ source: overviewSource, sourceKey, summary });
+        await saveSummaryCache(currentDocument, sourceKey, summary).catch(() => undefined);
+        if (!stillCurrent()) return;
         const successMessage = lRef.current('论文概览已生成', 'Paper overview generated');
         setStatusMessage(successMessage);
         updateLibraryOperation('overview', 'success', successMessage, 100, 100);
       } catch (nextError) {
-        if (summaryRequestIdRef.current !== requestId) {
-          return;
-        }
-
-        setPaperSummary(null);
-        const message =
-          nextError instanceof Error
-            ? nextError.message
-            : lRef.current('生成论文概览失败', 'Failed to generate the paper overview');
+        if (!stillCurrent()) return;
+        setVerifiedOverview(null);
+        const message = nextError instanceof Error
+          ? nextError.message
+          : lRef.current('生成论文概览失败', 'Failed to generate the paper overview');
         setPaperSummaryError(message);
-        setStatusMessage(lRef.current('论文概览生成失败', 'Failed to generate the paper overview'));
-        updateLibraryOperation('overview', 'error', message, 100, 100);
+        setStatusMessage(message);
+        if (intent !== 'restore') updateLibraryOperation('overview', 'error', message, 100, 100);
       } finally {
-        if (summaryRequestIdRef.current === requestId) {
-          setPaperSummaryLoading(false);
-        }
+        if (stillCurrent()) setPaperSummaryLoading(false);
       }
     },
     [
-      currentDocument,
-      libraryOperation,
-      onOpenPreferences,
-      paperSummaryNextSourceKey,
-      paperSummaryLoading,
-      resolveSummaryRequest,
-      saveSummaryCache,
-      settings.summaryOutputLanguage,
-      settings.summarySourceMode,
-      settings.uiLanguage,
-      summaryBlockInputs.length,
-      summaryModelPreset,
-      tryLoadSavedSummary,
+      currentDocument, currentOverview, libraryOperation, onOpenPreferences, overviewSource,
+      paperSummaryLoading, resolveSummaryRequest, saveSummaryCache, settings, summaryBlockInputs.length,
+      summaryConfigured, summaryLanguage, summaryMode, summaryModelPreset, tryLoadSavedSummary,
       updateLibraryOperation,
     ],
   );
@@ -3161,11 +3137,9 @@ function DocumentReaderTab({
 
     setWorkspaceStage(history.workspaceStage);
     setReadingViewMode(history.readingViewMode);
-    setPaperSummary(history.paperSummary);
-    setPaperSummarySourceKey(history.paperSummarySourceKey);
     setAnnotations(history.annotations);
 
-    if (history.paperSummary || history.annotations.length > 0) {
+    if (history.annotations.length > 0) {
       setStatusMessage(lRef.current('已恢复上次阅读记录', 'Restored the last reading history'));
     }
   }, [
@@ -3552,34 +3526,24 @@ function DocumentReaderTab({
   }, [document.attachmentKey, document.workspaceId, openDocumentItem]);
 
   useEffect(() => {
-    if (!currentDocument || !paperSummaryNextSourceKey) {
-      return;
+    if (currentDocument.workspaceId !== document.workspaceId || !overviewSource.legacyKey) return;
+    if (loading || paperSummaryLoading || paperSummary) return;
+    const attempted = attemptedOverviewRef.current;
+    if (attempted === 'auto' || attempted === 'manual') return;
+
+    if (allowAutoOverview) {
+      void handleGeneratePaperSummary('auto');
+    } else if (!attempted && !(summaryMode === 'pdf-text' && pdfSource?.kind === 'remote-url')) {
+      // A passive history restore must never download a remote PDF or call a model.
+      if (loadPaperHistory(currentDocument.workspaceId)?.paperSummary) {
+        void handleGeneratePaperSummary('restore');
+      } else {
+        attemptedOverviewRef.current = 'restore';
+      }
     }
-
-    if (
-      !settings.autoGenerateSummary ||
-      !summaryConfigured ||
-      paperSummaryLoading ||
-      paperSummarySourceKey === paperSummaryNextSourceKey
-    ) {
-      return;
-    }
-
-    if (autoSummarySourceKeyRef.current === paperSummaryNextSourceKey) {
-      return;
-    }
-
-    autoSummarySourceKeyRef.current = paperSummaryNextSourceKey;
-
-    void handleGeneratePaperSummary(false);
   }, [
-    currentDocument,
-    handleGeneratePaperSummary,
-    paperSummaryLoading,
-    paperSummaryNextSourceKey,
-    paperSummarySourceKey,
-    settings.autoGenerateSummary,
-    summaryConfigured,
+    currentDocument.workspaceId, document.workspaceId, handleGeneratePaperSummary, loading, overviewSource, paperSummary,
+    allowAutoOverview, paperSummaryLoading, pdfSource, summaryMode,
   ]);
 
   useEffect(() => {
