@@ -10,6 +10,7 @@ import {
   upsertRecentPdfReadingHeatmap,
   upsertRecentPdfScrollPosition,
 } from '../src/features/reader/documentReaderHistory.ts';
+import { loadPaperHistory, savePaperHistory } from '../src/utils/paperHistory.ts';
 import { aggregateReadingTimeChartBins } from '../src/features/literature/readingTimeChartUtils.ts';
 import type { PdfReadingHeatmap, PdfScrollPosition } from '../src/types/reader.ts';
 import type { DocumentChatSession, PaperHistoryRecord } from '../src/types/reader.ts';
@@ -196,4 +197,36 @@ test('restorePaperQaHistory creates one session only when no saved conversation 
   assert.deepEqual(restored.qaSessions, [initialSession]);
   assert.equal(restored.selectedQaSessionId, initialSession.id);
   assert.equal(restored.selectedQaPresetId, 'qa-preset-default');
+});
+
+test('saving reading progress during source validation preserves the prior overview with its original key', (t) => {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const entries = new Map<string, string>();
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (key: string) => entries.get(key) ?? null,
+      setItem: (key: string, value: string) => entries.set(key, value),
+    },
+  });
+  t.after(() => {
+    if (descriptor) Object.defineProperty(globalThis, 'localStorage', descriptor);
+    else Reflect.deleteProperty(globalThis, 'localStorage');
+  });
+
+  const previous = {
+    workspaceId: 'one', lastOpenedAt: 1, qaSessions: [], annotations: [],
+    paperSummary: { title: 'Previous overview' }, paperSummarySourceKey: 'previous',
+  } as unknown as PaperHistoryRecord;
+  savePaperHistory(previous);
+  const progress = { ...previous, lastOpenedAt: 2, paperSummary: null, paperSummarySourceKey: '' };
+  savePaperHistory(progress, { preserveOverview: true });
+  const saved = loadPaperHistory('one');
+  assert.equal(saved?.lastOpenedAt, 2);
+  assert.deepEqual(saved?.paperSummary, previous.paperSummary);
+  assert.equal(saved?.paperSummarySourceKey, 'previous');
+  savePaperHistory({ ...progress, workspaceId: 'two' }, { preserveOverview: true });
+  assert.equal(loadPaperHistory('two')?.paperSummary, null);
+  savePaperHistory({ ...previous, paperSummarySourceKey: 'verified' });
+  assert.equal(loadPaperHistory('one')?.paperSummarySourceKey, 'verified');
 });

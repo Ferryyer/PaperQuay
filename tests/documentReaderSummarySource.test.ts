@@ -2,11 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  buildLegacyReaderSummaryKey,
   buildPaperSummarySourceKey,
+  resolveCachedOverview,
   loadMineruMarkdownDocument,
   resolveMineruMarkdownCandidatePaths,
 } from '../src/features/reader/documentReaderSummarySource.ts';
-import type { PositionedMineruBlock, WorkspaceItem } from '../src/types/reader.ts';
+import type { PaperSummary, PositionedMineruBlock, WorkspaceItem } from '../src/types/reader.ts';
 
 function item(overrides: Partial<WorkspaceItem> = {}): WorkspaceItem {
   return {
@@ -35,9 +37,9 @@ function block(overrides: Partial<PositionedMineruBlock> = {}): PositionedMineru
 
 const zh = (value: string) => value;
 
-test('buildPaperSummarySourceKey distinguishes pdf text and MinerU markdown sources', () => {
+test('buildLegacyReaderSummaryKey distinguishes pdf text and MinerU markdown sources', () => {
   assert.equal(
-    buildPaperSummarySourceKey({
+    buildLegacyReaderSummaryKey({
       item: item({ itemKey: 'paper-1' }),
       promptVersion: 'prompt-v1',
       summaryLanguage: 'Chinese',
@@ -53,7 +55,7 @@ test('buildPaperSummarySourceKey distinguishes pdf text and MinerU markdown sour
   );
 
   assert.equal(
-    buildPaperSummarySourceKey({
+    buildLegacyReaderSummaryKey({
       item: item({ itemKey: 'paper-1' }),
       promptVersion: 'prompt-v1',
       summaryLanguage: 'English',
@@ -69,9 +71,9 @@ test('buildPaperSummarySourceKey distinguishes pdf text and MinerU markdown sour
   );
 });
 
-test('buildPaperSummarySourceKey returns empty when the selected source is unavailable', () => {
+test('buildLegacyReaderSummaryKey returns empty when the selected source is unavailable', () => {
   assert.equal(
-    buildPaperSummarySourceKey({
+    buildLegacyReaderSummaryKey({
       item: item(),
       promptVersion: 'prompt-v1',
       summaryLanguage: 'Chinese',
@@ -143,4 +145,75 @@ test('loadMineruMarkdownDocument falls back to rendered blocks and reports empty
       }),
     /MinerU/,
   );
+});
+
+const context = {
+  item: item({ workspaceId: 'workspace private', title: 'Private title' }),
+  promptVersion: 'v1',
+  summaryLanguage: 'English',
+  summarySourceMode: 'pdf-text' as const,
+  documentText: 'Aa',
+  blocks: [{ blockId: 'b1', blockType: 'text', pageIndex: 0, text: 'BB' }],
+};
+
+test('overview keys bind the effective model text, metadata and prompt, without embedding them', async () => {
+  const key = await buildPaperSummarySourceKey(context);
+  assert.match(key, /^overview-v2:[0-9a-f]{64}$/);
+  for (const change of [
+    { documentText: 'BB' },
+    { summaryLanguage: 'Chinese' },
+    { summarySourceMode: 'mineru-markdown' as const },
+    { promptVersion: 'v2' },
+    ...['title', 'creators', 'year', 'workspaceId', 'itemKey'].map(
+      (field) => ({ item: { ...context.item, [field]: 'changed' } }),
+    ),
+  ]) {
+    assert.notEqual(await buildPaperSummarySourceKey({ ...context, ...change }), key);
+  }
+
+  // documentContext in the desktop backend ignores blocks when text is available.
+  assert.equal(await buildPaperSummarySourceKey({ ...context, blocks: [] }), key);
+  assert.equal(await buildPaperSummarySourceKey({ ...context, documentText: '' }),
+    await buildPaperSummarySourceKey({ ...context, documentText: 'BB', blocks: [] }));
+  assert.equal(await buildPaperSummarySourceKey({ ...context, documentText: '', blocks: [] }), '');
+});
+
+test('stale history or a legacy disk hit can stop an automatic call but cannot supply an overview', async () => {
+  const summary = { title: 'Earlier result' } as PaperSummary;
+  const sourceKey = await buildPaperSummarySourceKey(context);
+  const legacyKey = 'paper::markdown::1';
+  const options = {
+    sourceKey, legacyKey, automatic: true, history: null,
+    read: async (key: string) => key === legacyKey ? summary : null,
+  };
+  assert.deepEqual(await resolveCachedOverview(options), { summary: null, needsReview: true });
+  assert.deepEqual(await resolveCachedOverview({ ...options, automatic: false }),
+    { summary: null, needsReview: false });
+  const history = { paperSummary: summary, paperSummarySourceKey: legacyKey };
+  const miss = async () => null;
+  assert.deepEqual(await resolveCachedOverview({ ...options, history, read: miss }),
+    { summary: null, needsReview: true });
+  assert.deepEqual(await resolveCachedOverview({
+    ...options, memory: { summary, sourceKey: legacyKey }, read: miss,
+  }), { summary: null, needsReview: true });
+  assert.deepEqual(await resolveCachedOverview({ ...options, read: miss }),
+    { summary: null, needsReview: false });
+  const unexpected = async () => assert.fail('matched in-memory result should avoid disk access');
+  for (const match of [
+    { history: { ...history, paperSummarySourceKey: sourceKey } },
+    { memory: { summary, sourceKey } },
+  ]) {
+    assert.deepEqual(await resolveCachedOverview({ ...options, ...match, read: unexpected }),
+      { summary, needsReview: false });
+  }
+});
+
+test('reader skips HTML error pages while preserving inline tables in Markdown', async () => {
+  const markdown = await loadMineruMarkdownDocument({
+    item: item(), flatBlocks: [block()], mineruPath: 'papers/full.md', mineruCacheDir: 'cache',
+    readText: async (path) => path.startsWith('papers') ? '<html>Error</html>' : '<table>Data</table>',
+    buildFallbackMarkdown: () => 'fallback',
+    l: zh,
+  });
+  assert.equal(markdown, '<table>Data</table>');
 });

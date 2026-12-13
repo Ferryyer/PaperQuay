@@ -6,6 +6,7 @@ import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 
 import { build } from 'esbuild';
+import { buildMineruCachePaths, buildMineruSummaryCachePath } from '../src/utils/mineruCache.ts';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
@@ -24,6 +25,7 @@ async function loadBatch() {
           export { AppLocaleProvider } from '../../i18n/uiLanguage';
           export { useReaderLibraryPreview } from './useReaderLibraryPreview';
           export { DEFAULT_SETTINGS } from './readerShared';
+          export { SUMMARY_PROMPT_VERSION } from '../../services/summarySource';
         `,
       },
       outfile,
@@ -43,7 +45,19 @@ async function loadBatch() {
           }));
           loader.onResolve({ filter: /^react-pdf$/ }, () => ({ path: 'pdf', namespace: 'fixture' }));
           loader.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({
-            contents: 'export const pdfjs = { GlobalWorkerOptions: {} }',
+            contents: `export const pdfjs = {
+              GlobalWorkerOptions: {},
+              getDocument: ({ data }) => ({
+                promise: Promise.resolve({
+                  numPages: 1,
+                  getPage: async () => ({
+                    getTextContent: async () => ({ items: [{ str: new TextDecoder().decode(data) }] }),
+                    cleanup() {},
+                  }),
+                  async destroy() {},
+                }),
+              }),
+            }`,
           }));
           loader.onLoad({ filter: /services[/\\]summary\.ts$/ }, () => ({
             contents: 'export const summarizeDocumentOpenAICompatible = input => window.summarize(input)',
@@ -59,7 +73,7 @@ async function loadBatch() {
 
 const {
   useReaderLibraryActions, useReaderLibraryBatchActions, BatchProgressCard, AppLocaleProvider,
-  useReaderLibraryPreview, DEFAULT_SETTINGS,
+  useReaderLibraryPreview, DEFAULT_SETTINGS, SUMMARY_PROMPT_VERSION,
 } = await loadBatch();
 
 function hold() {
@@ -97,6 +111,7 @@ function mount(t, options = {}) {
         return () => { unlistened += 1; };
       },
       async invoke(command, { options: input, path, content }) {
+        if (command === 'read_binary_file_base64') return btoa(options.pdf(path));
         if (command === 'read_text_file_if_exists') return options.read?.(path) ?? null;
         if (command === 'write_text_file') {
           saved.push(path);
@@ -116,6 +131,7 @@ function mount(t, options = {}) {
   };
   t.after(() => { delete globalThis.window; });
   let actions;
+  let preview;
   function Harness() {
     const settings = {
       ...DEFAULT_SETTINGS,
@@ -126,7 +142,7 @@ function mount(t, options = {}) {
       autoLoadSiblingJson: options.siblings ?? false,
     };
     const l = (_zh, en) => en;
-    const preview = useReaderLibraryPreview({
+    preview = useReaderLibraryPreview({
       allKnownItems: items, settings, l,
       createPaperTaskState: () => ({}),
       summaryModelPreset: { apiKey: 'fixture', baseUrl: 'https://example.invalid', model: 'mock' },
@@ -157,7 +173,7 @@ function mount(t, options = {}) {
     return null;
   }
   renderToStaticMarkup(createElement(Harness));
-  return { actions, items, calls, synced, events, statuses, saved, errors, unlistened: () => unlistened };
+  return { actions, preview, items, calls, synced, events, statuses, saved, errors, unlistened: () => unlistened };
 }
 
 for (const stage of ['find', 'preflight', 'listen']) {
@@ -306,6 +322,88 @@ test('Markdown alone reaches the overview model and missing sources stay local',
   await batch.actions.handleBatchGenerateSummaries();
   assert.deepEqual(batch.calls, [['first', '# Local source']]);
   assert.match(batch.statuses.at(-1), /succeeded 1, skipped 1, failed 0/);
+});
+
+for (const source of ['mineru-markdown', 'pdf-text']) {
+  test(source + ' checks the text again for same-size replacements and reuses only exact matches', async (t) => {
+    let text = 'Aa';
+    const cache = new Map();
+    const batch = mount(t, {
+      cache: 'cache', source,
+      read: (path) => path.endsWith('full.md') ? text : cache.get(path),
+      write: (path, content) => cache.set(path, content),
+      pdf: () => text,
+    });
+    const generate = (force = false, options) =>
+      batch.preview.generateLibraryPreview(batch.items[0], force, options);
+    assert.equal(await generate(), 'generated');
+    assert.equal(await generate(), 'loaded');
+    text = 'BB';
+    assert.equal(await generate(false, { allowGenerate: false }), 'skipped');
+    assert.equal(batch.calls.length, 1);
+    assert.equal(await generate(), 'generated');
+    assert.equal(await generate(), 'loaded');
+    assert.equal(cache.size, 2);
+    const keys = Array.from(cache.values(), (raw) => JSON.parse(raw).sourceKey);
+    assert.ok(keys.every((key) => /^overview-v2:[0-9a-f]{64}$/.test(key)));
+    assert.notEqual(keys[0], keys[1]);
+    assert.equal(await generate(true), 'generated');
+    assert.deepEqual(batch.calls.map(([, body]) => body.slice(-2)), ['Aa', 'BB', 'BB']);
+  });
+}
+
+test('a library overview from before the upgrade waits for a manual request', async (t) => {
+  const cache = new Map();
+  const batch = mount(t, {
+    cache: 'cache',
+    read: (path) => cache.get(path),
+    write: (path, content) => cache.set(path, content),
+  });
+  batch.items.pop();
+  const item = batch.items[0];
+  const { markdownPath } = buildMineruCachePaths('cache', item);
+  const legacyKey = [item.workspaceId, SUMMARY_PROMPT_VERSION, 'Chinese',
+    'mineru-markdown', markdownPath, 1].join('::');
+  const legacyPath = buildMineruSummaryCachePath('cache', item, legacyKey);
+  const legacy = JSON.stringify({ sourceKey: legacyKey, summary: { overview: 'Before' } });
+  cache.set(markdownPath, '# After');
+  cache.set(legacyPath, legacy);
+  await batch.actions.handleBatchGenerateSummaries({ auto: true });
+  assert.deepEqual(batch.calls, []);
+  assert.deepEqual(batch.saved, []);
+  await batch.actions.handleBatchGenerateSummaries();
+  assert.deepEqual(batch.calls, [['first', '# After']]);
+  assert.equal(cache.get(legacyPath), legacy);
+  assert.equal(batch.saved.length, 1);
+});
+
+test('PDF mode with no extractable text does not submit available Markdown as a substitute', async (t) => {
+  const batch = mount(t, {
+    cache: 'cache', source: 'pdf-text', pdf: () => '   ',
+    read: (path) => path.endsWith('full.md') ? '# Different source' : null,
+  });
+  await batch.actions.handleBatchGenerateSummaries();
+  assert.deepEqual(batch.calls, []);
+  assert.match(batch.statuses.at(-1), /succeeded 0, skipped 2, failed 0/);
+});
+
+test('a new parse during an overview cache miss invalidates the pending model call', async (t) => {
+  const gate = hold();
+  const batch = mount(t, {
+    cache: 'cache',
+    async read(path) {
+      if (path.endsWith('full.md')) return 'Before';
+      if (path.includes('summaries')) await gate.wait();
+      return null;
+    },
+  });
+  const item = batch.items[0];
+  const pending = batch.preview.generateLibraryPreview(item);
+  await gate.started;
+  batch.preview.syncLibraryParsedState(item, [], 'updated.md', 'Changed');
+  gate.release();
+  assert.equal(await pending, 'skipped');
+  assert.deepEqual(batch.calls, []);
 });
 
 test('cancelling during a source read prevents model calls and replay on refresh', async (t) => {

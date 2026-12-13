@@ -568,6 +568,7 @@ export interface LibraryPreviewLoadResult {
 }
 
 export interface LibraryPreviewOptions {
+  automatic?: boolean;
   allowGenerate?: boolean;
   canSubmit?: () => Promise<boolean>;
 }
