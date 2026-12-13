@@ -298,6 +298,7 @@ export async function loadPdfBinary(source: PdfSource): Promise<Uint8Array | nul
 }
 
 export interface MineruCloudParseOptions {
+  pdfSha256?: string;
   apiToken: string;
   apiBaseUrl?: string;
   pdfPath: string;
@@ -312,6 +313,7 @@ export interface MineruCloudParseOptions {
 }
 
 export interface MineruCloudParseResult {
+  pdfSha256: string;
   batchId: string;
   dataId: string;
   fileName: string;

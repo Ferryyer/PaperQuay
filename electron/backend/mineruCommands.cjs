@@ -8,10 +8,21 @@ const {
   ensureFile,
   fileNameFromPath,
   hashBytes,
+  hashFile,
   readRequestJson,
   readZipWithAdm,
   writeTextFileAtomically,
 } = require('./utils.cjs');
+
+function changedPdfError() {
+  return new Error('PDF 已更改或无法读取，请重新打开并核对。The PDF changed or is unavailable. Reopen it before retrying.');
+}
+
+// Do not replace a previous extraction when the source changed during a job.
+async function checkCurrentPdf(pdfPath, expected) {
+  const current = await hashFile(pdfPath).catch(() => null);
+  if (current !== expected) throw changedPdfError();
+}
 
 function validateMarkdownDownload(response, text) {
   const type = response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
@@ -74,6 +85,13 @@ function createMineruCommands(context) {
       const pdfPath = options.pdfPath;
       await ensureFile(pdfPath);
 
+      // Keep the snapshot stable while requesting a presigned upload URL.
+      // A fallback OCR attempt must use the exact bytes of the first attempt.
+      const pdfBytes = await fsp.readFile(pdfPath);
+      const pdfSha256 = hashBytes(pdfBytes);
+      if (options.pdfSha256 !== undefined && pdfSha256 !== options.pdfSha256) {
+        throw changedPdfError();
+      }
       const fileName = fileNameFromPath(pdfPath);
       const dataId = `paper_reader_${randomUUID()}`;
       const uploadUrlEndpoint = `${apiBaseUrl}/file-urls/batch?enable_formula=${options.enableFormula !== false}&enable_table=${options.enableTable !== false}&language=${encodeURIComponent(options.language || 'ch')}`;
@@ -101,7 +119,7 @@ function createMineruCommands(context) {
       }
       const uploadUrl = urls[0];
 
-      const putResponse = await mineruFetch(uploadUrl, { method: 'PUT', body: await fsp.readFile(pdfPath) });
+      const putResponse = await mineruFetch(uploadUrl, { method: 'PUT', body: pdfBytes });
       if (!putResponse.ok) throw new Error(`MinerU PDF upload failed: HTTP ${putResponse.status}`);
 
       const timeoutAt = Date.now() + (options.timeoutSecs ?? 900) * 1000;
@@ -143,11 +161,14 @@ function createMineruCommands(context) {
         appPaths.mineruCacheDir,
         `${path.basename(fileName, '.pdf')}-${hashBytes(Buffer.from(dataId)).slice(0, 8)}`,
       );
-      const extracted = await readZipWithAdm(Buffer.from(await zipResponse.arrayBuffer()), extractDir);
+      const zipBytes = Buffer.from(await zipResponse.arrayBuffer());
+      await checkCurrentPdf(pdfPath, pdfSha256);
+      const extracted = await readZipWithAdm(zipBytes, extractDir);
 
       return {
         batchId,
         dataId,
+        pdfSha256,
         fileName,
         state: finalResult.state,
         fullZipUrl: finalResult.full_zip_url,
@@ -297,12 +318,14 @@ function createMineruCommands(context) {
             `${path.basename(fileName, '.pdf')}-${hashBytes(Buffer.from(taskId)).slice(0, 8)}`,
           );
         const markdownPath = path.join(extractDir, 'full.md');
+        await checkCurrentPdf(pdfPath, options.pdfSha256);
         await writeTextFileAtomically(markdownPath, markdownText, signal);
         sendStatus('done', '');
 
         return {
           batchId: taskId,
           dataId: taskId,
+          pdfSha256: options.pdfSha256,
           fileName,
           state: 'done',
           fullZipUrl: markdownUrl,

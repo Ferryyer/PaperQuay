@@ -31,52 +31,49 @@ function getMineruJsonText(result: MineruCloudParseResult): string {
   return result.contentJsonText ?? result.middleJsonText ?? '';
 }
 
-function countParsedBlocks(jsonText: string): number {
-  return parseMineruPages(jsonText).reduce((count, page) => count + page.length, 0);
-}
-
-function createEmptyResultError() {
-  return new Error('MinerU returned an empty structured result.');
-}
-
-function shouldRetryWithOcr(error: unknown) {
-  const message = error instanceof Error ? error.message : String(error ?? '');
-
-  if (!message.trim()) {
-    return true;
+// A parser may discard malformed entries. Zero parsed blocks alone is not
+// evidence that the service returned a well-formed, empty extraction.
+function isEmptyExtraction(payload: unknown): boolean {
+  if (Array.isArray(payload)) {
+    return payload.every((page) => Array.isArray(page) && page.length === 0);
   }
-
-  return !/(api\s*token|authorization|unauthori[sz]ed|forbidden|http\s*(?:401|403)|upload url|upload failed|zip download|timed?\s*out|timeout)/i.test(
-    message,
+  if (!payload || typeof payload !== 'object' || !('pdf_info' in payload)) return false;
+  const pages = payload.pdf_info;
+  return Array.isArray(pages) && pages.every((page) =>
+    Array.isArray(page?.para_blocks) && page.para_blocks.length === 0,
   );
 }
 
-async function runAttempt(
-  options: MineruCloudParseOptions,
+function selectStructuredResult(
+  result: MineruCloudParseResult,
   usedOcr: boolean,
-): Promise<MineruParseWithFallbackResult> {
-  const result = await runMineruCloudParse({
-    ...options,
-    isOcr: usedOcr,
-  });
-  const jsonText = getMineruJsonText(result);
+): MineruParseWithFallbackResult | null {
+  let hasEmpty = false;
+  let invalid = false;
+  for (const kind of ['content', 'middle'] as const) {
+    const jsonText = kind === 'content' ? result.contentJsonText : result.middleJsonText;
+    if (!jsonText?.trim()) continue;
 
-  if (!jsonText.trim()) {
-    throw createEmptyResultError();
+    try {
+      const payload = JSON.parse(jsonText);
+      const blockCount = parseMineruPages(payload).reduce((count, page) => count + page.length, 0);
+      if (blockCount > 0) {
+        return {
+          result: kind === 'content' ? result : { ...result, contentJsonText: null, contentJsonPath: null },
+          jsonText,
+          blockCount,
+          usedOcr,
+        };
+      }
+      if (isEmptyExtraction(payload)) hasEmpty = true;
+      else invalid = true;
+    } catch {
+      invalid = true;
+    }
   }
 
-  const blockCount = countParsedBlocks(jsonText);
-
-  if (blockCount <= 0) {
-    throw createEmptyResultError();
-  }
-
-  return {
-    result,
-    jsonText,
-    blockCount,
-    usedOcr,
-  };
+  if (hasEmpty && !invalid) return null;
+  throw new Error('MinerU 未返回有效的结构化结果。MinerU returned missing or invalid structured output.');
 }
 
 export async function runMineruCloudParseWithOcrFallback(
@@ -85,17 +82,22 @@ export async function runMineruCloudParseWithOcrFallback(
   beforeSubmit?: () => Promise<void>,
 ): Promise<MineruParseWithFallbackResult> {
   if (beforeSubmit) await beforeSubmit();
-  try {
-    return await runAttempt(options, options.isOcr === true);
-  } catch (firstError) {
-    if (options.isOcr === true || !shouldRetryWithOcr(firstError)) {
-      throw firstError;
-    }
-
-    if (beforeSubmit) await beforeSubmit();
-    onRetry?.();
-    return runAttempt(options, true);
+  const usedOcr = options.isOcr === true;
+  const first = await runMineruCloudParse({ ...options, isOcr: usedOcr });
+  const parsed = selectStructuredResult(first, usedOcr);
+  if (parsed) return parsed;
+  if (usedOcr || !/^[a-f0-9]{64}$/.test(first.pdfSha256)) {
+    throw new Error('MinerU 解析为空，未自动重新提交。Empty MinerU extraction. No automatic retry.');
   }
+
+  // Only confirmed empty extractions reach this point. Network, identity,
+  // download and parsing errors propagate without another upload.
+  if (beforeSubmit) await beforeSubmit();
+  onRetry?.();
+  const retry = await runMineruCloudParse({ ...options, isOcr: true, pdfSha256: first.pdfSha256 });
+  const retried = selectStructuredResult(retry, true);
+  if (!retried) throw new Error('MinerU OCR 结果仍为空。MinerU OCR returned an empty structured result.');
+  return retried;
 }
 
 function normalizeMineruResult(result: MineruCloudParseResult): {

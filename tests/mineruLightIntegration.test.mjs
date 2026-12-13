@@ -153,6 +153,20 @@ for (const [name, response] of [
   });
 }
 
+test('changed PDFs cannot replace a previous lightweight result during download', async (t) => {
+  const responses = [json(task), new Response(null), json(done)];
+  const { run, directory, pdfPath, events } = await withParse(t, async () => {
+    if (responses.length) return responses.shift();
+    await fsp.writeFile(pdfPath, '%PDF-1.6\n%%EOF');
+    return new Response('# Earlier file');
+  });
+  const file = path.join(directory, 'full.md');
+  await fsp.writeFile(file, '# Previous result');
+  await assert.rejects(run({ extractDir: directory }), /PDF.*changed/i);
+  assert.equal(await fsp.readFile(file, 'utf8'), '# Previous result');
+  assert.ok(!events.some((event) => event[2].state === 'done'));
+});
+
 test('a failed cache replacement keeps the previous result and removes temporary files', async (t) => {
   const responses = [json(task), new Response(null), json(done), new Response('# New text')];
   const { run, directory, events } = await withParse(t, async () => responses.shift());

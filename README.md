@@ -47,6 +47,8 @@ Before contacting MinerU in lightweight mode, PaperQuay checks the [service limi
 
 **Precise result matching.** Each upload sends a separate [MinerU data ID](https://mineru.net/apiManage/docs). PaperQuay waits for the row with that ID even when another PDF has the same name. A response without an ID is usable only for a single result with the exact filename. Conflicting batch IDs, duplicate matches and ambiguous replies stop before ZIP download. If an earlier result looks unrelated to the open paper, review it before reusing its text or coordinates.
 
+**OCR retries.** In precise mode PaperQuay checks both the content list and middle JSON. Only a confirmed empty extraction can trigger one automatic OCR retry, using the same PDF bytes. An ambiguous reply, rate limit, network error or missing structured output stops the request. If the file changes during either parsing mode, the check before writing a downloaded result can stop the update. Reopen the PDF and verify the source before trying again.
+
 **Reuse before upload.** The library and reader prefer usable MinerU JSON, including older cache folders, so an existing coordinate map stays available. They also check the PDF folder if sibling loading is enabled. Selection follows this order even when `full.md` is newer. If you replaced a PDF in place, check that its cached results still match.
 
 - Lightweight library actions and automatic batches reuse local Markdown when JSON has no blocks. Automatic parsing can still upload new papers. To upgrade Markdown to a coordinate-aware result, configure a Token and start a single or batch parse manually.
