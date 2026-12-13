@@ -45,6 +45,11 @@ Lightweight parsing uploads the selected PDF to MinerU. PaperQuay reports comple
 
 Before contacting MinerU in lightweight mode, PaperQuay checks the [service limits](https://mineru.net/doc/docs/) locally with PDF.js. A document over 20 pages or 10 MB, an unverifiable page count, or a file change between the check and upload preparation stops the request. Reopen changed files before retrying. For larger documents, select the token-based precision mode.
 
+**Reuse before upload.** The library and reader prefer usable MinerU JSON, including older cache folders, so an existing coordinate map stays available. They also check the PDF folder if sibling loading is enabled. Selection follows this order even when `full.md` is newer. If you replaced a PDF in place, check that its cached results still match.
+
+- Lightweight library actions and automatic batches reuse local Markdown when JSON has no blocks. Automatic parsing can still upload new papers. To upgrade Markdown to a coordinate-aware result, configure a Token and start a single or batch parse manually.
+- A manual run can retry an empty parse. If a local result cannot be read or parsed and no usable alternative exists, check the file before retrying. A failed cache lookup won't silently resubmit the PDF.
+
 In a library batch, **Pause** holds new submissions and **Cancel** drops pending work, including files still being checked locally and pending OCR retries. Requests already handed to the desktop backend can finish and save their results. A library refresh leaves the cancelled items alone. Start another batch manually to retry them. New files remain eligible for automatic parsing. The queue history is local to the current session and resets when parsing settings change.
 
 Batch overviews can use lightweight Markdown without a separate JSON result. They use the same source selection and saved overview checks as individual previews. If you enable automatic overviews, the selected document content can be sent to the configured model. Pause or cancel while files are being read to hold or stop new model calls. Requests already submitted can finish. Use a manual batch to retry a failed submission.

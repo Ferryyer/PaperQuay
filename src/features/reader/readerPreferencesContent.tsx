@@ -741,8 +741,8 @@ export function ReaderPreferencesContent({
               <ToggleRow
                 title={l('自动执行 MinerU 解析', 'Auto Run MinerU Parse')}
                 description={l(
-                  '检测到可处理 PDF 时自动触发 MinerU 解析。',
-                  'Automatically trigger MinerU parsing when a processable PDF is detected.',
+                  '自动复用本地 JSON 或 Markdown，新文献可能上传到 MinerU。要为已有 Markdown 补充坐标，请配置 Token 后手动解析。',
+                  'Reuse local JSON or Markdown automatically. New PDFs may be uploaded to MinerU. To add coordinates to Markdown, configure a Token and start parsing manually.',
                 )}
                 checked={settings.autoMineruParse}
                 onChange={(checked) => onSettingChange('autoMineruParse', checked)}

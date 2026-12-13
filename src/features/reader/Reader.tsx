@@ -397,7 +397,7 @@ function Reader({ workspaceActive = true }: ReaderProps) {
   }, [readerAssistantPanelResizing]);
 
   const {
-    findExistingMineruJson,
+    findExistingMineruOutput,
     generateLibraryPreview,
     handleLibraryPreviewSync,
     itemParseStatusMap,
@@ -455,7 +455,7 @@ function Reader({ workspaceActive = true }: ReaderProps) {
     appWindow,
     configHydrated,
     createPaperTaskState,
-    findExistingMineruJson,
+    findExistingMineruOutput,
     generateLibraryPreview,
     itemParseStatusMap,
     l,

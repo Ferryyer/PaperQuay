@@ -92,11 +92,7 @@ import type {
   WorkspaceStage,
   ZoteroRelatedNote,
 } from '../../types/reader';
-import {
-  buildMineruCachePaths,
-  guessSiblingJsonPaths,
-  guessSiblingMarkdownPath,
-} from '../../utils/mineruCache';
+import { buildMineruCachePaths } from '../../utils/mineruCache';
 import {
   loadPaperHistory,
   PAPER_READING_HEATMAP_UPDATED_EVENT,
@@ -954,17 +950,19 @@ function DocumentReaderTab({
   );
 
   const tryLoadSavedMineruPages = useCallback(
-    async (item: WorkspaceItem) => {
+    async (item: WorkspaceItem, pdfPath: string, isCurrent: () => boolean) => {
       return loadSavedMineruPages({
         item,
         mineruCacheDir: settings.mineruCacheDir,
+        isCurrent,
+        siblingPdfPath: settings.autoLoadSiblingJson ? pdfPath : null,
         l: lRef.current,
         readText: readLocalTextFileIfExists,
         parsePages: parseMineruPages,
         parseMarkdownPages: parseMineruMarkdownPages,
       });
     },
-    [settings.mineruCacheDir],
+    [settings.mineruCacheDir, settings.autoLoadSiblingJson],
   );
 
   const tryResolveSavedPdfPath = useCallback(
@@ -1145,102 +1143,28 @@ function DocumentReaderTab({
               return;
             }
 
-            const cachedMineru = await tryLoadSavedMineruPages(nextResolvedItem);
+            const saved = await tryLoadSavedMineruPages(nextResolvedItem, resolvedSource.path, isCurrentOpen);
+            if (!saved || !isCurrentOpen()) return;
 
-            if (!isCurrentOpen()) {
-              return;
-            }
+            applyMineruPages(saved.pages, saved.path, {
+              item: nextResolvedItem,
+              pdfPath: resolvedPdfPath,
+              pdfSource: resolvedSource,
+              statusMessage: saved.message,
+            });
+            setStatusMessage(saved.message);
 
-            if (cachedMineru) {
-              applyMineruPages(cachedMineru.pages, cachedMineru.path, {
-                item: nextResolvedItem,
-                pdfPath: resolvedPdfPath,
-                pdfSource: resolvedSource,
-                statusMessage: cachedMineru.message,
-              });
-              setStatusMessage(cachedMineru.message);
-              return;
-            }
-
-            if (!settings.autoLoadSiblingJson) {
-              return;
-            }
-
-            for (const siblingJsonPath of guessSiblingJsonPaths(resolvedSource.path)) {
-              try {
-                const jsonText = await readLocalTextFileIfExists(siblingJsonPath);
-                if (!jsonText || !isCurrentOpen()) {
-                  continue;
-                }
-
-                const pages = parseMineruPages(jsonText);
-
-                if (!isCurrentOpen()) {
-                  return;
-                }
-
-                const siblingStatusMessage = lRef.current(
-                  `已自动加载《${item.title}》同目录的 MinerU JSON`,
-                  `Automatically loaded the MinerU JSON next to "${item.title}"`,
-                );
-
-                applyMineruPages(pages, siblingJsonPath, {
-                  item: nextResolvedItem,
-                  pdfPath: resolvedSource.path,
-                  pdfSource: resolvedSource,
-                  statusMessage: siblingStatusMessage,
-                });
-                setStatusMessage(siblingStatusMessage);
-
-                await saveMineruParseCache({
-                  item: nextResolvedItem,
-                  pdfPath: resolvedSource.path,
-                  sourceKind: 'sibling-json',
-                  contentJsonText: siblingJsonPath.toLowerCase().endsWith('middle.json') ? null : jsonText,
-                  middleJsonText: siblingJsonPath.toLowerCase().endsWith('middle.json') ? jsonText : null,
-                }).catch(() => undefined);
-                return;
-              } catch {
-                // Cache restore is opportunistic. Keep the PDF open even if parsing is unavailable.
-              }
-            }
-
-            const siblingMarkdownPath = guessSiblingMarkdownPath(resolvedSource.path);
-
-            try {
-              const markdownText = await readLocalTextFileIfExists(siblingMarkdownPath);
-              if (!markdownText?.trim() || !isCurrentOpen()) {
-                return;
-              }
-
-              const pages = parseMineruMarkdownPages(markdownText);
-              const blockCount = flattenMineruPages(pages).length;
-
-              if (blockCount === 0 || !isCurrentOpen()) {
-                return;
-              }
-
-              const markdownStatusMessage = lRef.current(
-                `已自动加载《${item.title}》同目录的 MinerU Markdown`,
-                `Automatically loaded the MinerU Markdown next to "${item.title}"`,
-              );
-
-              applyMineruPages(pages, siblingMarkdownPath, {
-                item: nextResolvedItem,
-                pdfPath: resolvedSource.path,
-                pdfSource: resolvedSource,
-                statusMessage: markdownStatusMessage,
-              });
-              setStatusMessage(markdownStatusMessage);
-
+            if (saved.sibling && isCurrentOpen()) {
+              const markdown = saved.format === 'markdown';
+              const middle = saved.path.toLowerCase().endsWith('middle.json');
               await saveMineruParseCache({
                 item: nextResolvedItem,
                 pdfPath: resolvedSource.path,
                 sourceKind: 'sibling-json',
-                markdownText,
+                contentJsonText: markdown || middle ? null : saved.text,
+                middleJsonText: middle ? saved.text : null,
+                markdownText: markdown ? saved.text : null,
               }).catch(() => undefined);
-            } catch {
-              // Markdown fallback is best-effort. Keep the PDF open even if parsing is unavailable.
             }
           })().catch(() => undefined);
         });

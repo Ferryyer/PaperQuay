@@ -189,3 +189,90 @@ test('resolveSavedPdfPath ignores invalid manifests and unreadable PDFs', async 
 
   assert.equal(resolved, null);
 });
+
+test('empty JSON and old HTML error pages cannot hide a usable Markdown cache', async () => {
+  const table = '<table><tr><td>Method</td></tr></table>';
+  const loaded = await loadSavedMineruPages({
+    item: item(),
+    mineruCacheDir: 'cache',
+    l: zh,
+    parsePages,
+    parseMarkdownPages: parseMineruMarkdownPages,
+    readText: async (path) => {
+      if (path.endsWith('.json')) return '[[], []]';
+      if (path.includes('/document-')) return '\uFEFF <!doctype HTML><html>error</html>';
+      return table;
+    },
+  });
+  assert.equal(loaded?.format, 'markdown');
+  assert.equal(loaded?.sibling, false);
+  assert.equal(loaded?.text, table);
+  assert.equal(loaded?.pages[0]?.length, 1);
+});
+
+test('an enabled sibling JSON can supply coordinates before the cached Markdown fallback', async () => {
+  const reads: string[] = [];
+  const text = JSON.stringify([[{ type: 'title', content: 'Example', bbox: [1, 2, 10, 20] }]]);
+  const loaded = await loadSavedMineruPages({
+    item: item(),
+    mineruCacheDir: 'cache',
+    siblingPdfPath: 'papers\\study.pdf',
+    l: zh,
+    parsePages,
+    parseMarkdownPages: parseMineruMarkdownPages,
+    readText: async (path) => {
+      reads.push(path);
+      if (path.endsWith('full.md')) return '# Text';
+      return path === 'papers\\middle.json' ? text : null;
+    },
+  });
+  assert.equal(loaded?.path, 'papers\\middle.json');
+  assert.equal(loaded?.sibling, true);
+  assert.equal(loaded?.format, 'json');
+  assert.deepEqual(loaded?.pages[0][0].bbox, [1, 2, 10, 20]);
+  assert.equal(reads.some((path) => path.endsWith('.md')), false);
+});
+
+test('a sibling-only folder requires opt-in even if the document has a PDF path', async () => {
+  const args = {
+    item: item({ localPdfPath: 'papers/study.pdf' }),
+    mineruCacheDir: '',
+    l: zh,
+    parsePages,
+    parseMarkdownPages: parseMineruMarkdownPages,
+  };
+  const ignored = await loadSavedMineruPages({
+    ...args,
+    readText: async () => assert.fail('sibling check disabled'),
+  });
+  assert.equal(ignored, null);
+  const loaded = await loadSavedMineruPages({
+    ...args,
+    siblingPdfPath: 'papers/study.pdf',
+    readText: async (path) => path === 'papers/full.md' ? '# Sibling' : null,
+  });
+  assert.equal(loaded?.sibling, true);
+  assert.equal(loaded?.path, 'papers/full.md');
+});
+
+test('switching papers during a cache read stops restoration before parsing or more reads', async () => {
+  let current = true;
+  let calls = 0;
+  let parses = 0;
+  const loaded = await loadSavedMineruPages({
+    item: item(),
+    mineruCacheDir: 'cache',
+    siblingPdfPath: 'next/paper.pdf',
+    l: zh,
+    isCurrent: () => current,
+    readText: async () => {
+      calls += 1;
+      current = false;
+      return '[[{}]]';
+    },
+    parsePages: (text) => { parses += 1; return parsePages(text); },
+  });
+  assert.equal(loaded, null);
+  assert.equal(calls, 1);
+  assert.equal(parses, 0);
+});

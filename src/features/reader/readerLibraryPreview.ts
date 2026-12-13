@@ -25,27 +25,32 @@ import type {
 } from '../../types/reader';
 import { getFileNameFromPath } from '../../utils/text';
 import {
-  buildMineruCachePathCandidates,
   buildMineruCachePaths,
   buildMineruSummaryCachePath,
   buildMineruSummaryCachePathCandidates,
-  getMineruJsonPathCandidates,
-  guessSiblingJsonPaths,
-  guessSiblingMarkdownPath,
 } from '../../utils/mineruCache';
 import {
   type LibraryPreviewLoadResult,
   type MineruCacheManifest,
   type SummaryCacheEnvelope,
 } from './readerShared';
+import {
+  isMineruHtmlDocument,
+  loadSavedMineruPages,
+  mineruOutputCandidates,
+  type MineruParseRequest,
+  type SavedMineruPagesResult,
+} from './documentReaderCache';
 import { writeTranslationCache } from './readerTranslationCache';
 
 type LocaleTextFn = (zh: string, en: string) => string;
 
-export type ExistingMineruJson = {
-  path: string;
-  jsonText: string;
-};
+export type FindExistingMineruOutput = (
+  item: WorkspaceItem,
+  request: MineruParseRequest,
+) => Promise<Pick<SavedMineruPagesResult, 'path' | 'pages'> | null>;
+
+type OutputSettings = Pick<ReaderSettings, 'autoLoadSiblingJson' | 'mineruCacheDir'>;
 
 type PreviewSummaryRequest = {
   summaryInputs: ReturnType<typeof buildSummaryBlockInputs>;
@@ -54,104 +59,42 @@ type PreviewSummaryRequest = {
   errorMessage: string;
 };
 
-export function resolvePreviewJsonCandidatePaths(
-  item: WorkspaceItem,
-  options: {
-    autoLoadSiblingJson: boolean;
-    mineruCacheDir: string;
-  },
-): string[] {
-  const candidates = new Set<string>();
-
-  if (options.mineruCacheDir.trim()) {
-    for (const cachePaths of buildMineruCachePathCandidates(options.mineruCacheDir.trim(), item)) {
-      for (const candidatePath of getMineruJsonPathCandidates(cachePaths)) {
-        candidates.add(candidatePath);
-      }
-    }
-  }
-
-  if (item.localPdfPath && options.autoLoadSiblingJson) {
-    for (const candidatePath of guessSiblingJsonPaths(item.localPdfPath)) {
-      candidates.add(candidatePath);
-    }
-  }
-
-  return Array.from(candidates);
+function outputCandidates(item: WorkspaceItem, settings: OutputSettings) {
+  return mineruOutputCandidates(
+    item, settings.mineruCacheDir, settings.autoLoadSiblingJson ? item.localPdfPath : null,
+  );
 }
 
-function resolvePreviewMarkdownCandidatePaths(
-  item: WorkspaceItem,
-  options: {
-    autoLoadSiblingJson: boolean;
-    mineruCacheDir: string;
-  },
-): string[] {
-  const candidates = new Set<string>();
-
-  if (options.mineruCacheDir.trim()) {
-    for (const cachePaths of buildMineruCachePathCandidates(options.mineruCacheDir.trim(), item)) {
-      candidates.add(cachePaths.markdownPath);
-    }
-  }
-
-  if (item.localPdfPath && options.autoLoadSiblingJson) {
-    candidates.add(guessSiblingMarkdownPath(item.localPdfPath));
-  }
-
-  return Array.from(candidates);
-}
-
-export async function hasExistingMineruOutput(
-  item: WorkspaceItem,
-  options: {
-    autoLoadSiblingJson: boolean;
-    mineruCacheDir: string;
-  },
-): Promise<boolean> {
-  const candidatePaths = [
-    ...resolvePreviewJsonCandidatePaths(item, options),
-    ...resolvePreviewMarkdownCandidatePaths(item, options),
-  ];
-
-  for (const candidatePath of candidatePaths) {
+// This is a presence hint for the library list. Avoid parsing the whole library
+// on startup. Actions and previews verify the actual blocks before using them.
+export async function hasExistingMineruOutput(item: WorkspaceItem, options: OutputSettings): Promise<boolean> {
+  for (const { path, format } of outputCandidates(item, options)) {
     try {
-      const text = await readLocalTextFileIfExists(candidatePath);
-      if (text?.trim()) {
-        return true;
-      }
+      const text = await readLocalTextFileIfExists(path);
+      if (text?.trim() && (format !== 'markdown' || !isMineruHtmlDocument(text))) return true;
     } catch {
       continue;
     }
   }
-
   return false;
 }
 
-export async function readExistingMineruJson(
+export function readExistingMineruOutput(
   item: WorkspaceItem,
-  options: {
-    autoLoadSiblingJson: boolean;
-    mineruCacheDir: string;
-  },
-): Promise<ExistingMineruJson | null> {
-  for (const candidatePath of resolvePreviewJsonCandidatePaths(item, options)) {
-    try {
-      const jsonText = await readLocalTextFileIfExists(candidatePath);
-      if (!jsonText) continue;
-
-      if (jsonText.trim()) {
-        return {
-          path: candidatePath,
-          jsonText,
-        };
-      }
-    } catch {
-      continue;
-    }
-  }
-
-  return null;
+  settings: OutputSettings,
+  l: LocaleTextFn,
+  parseRequest?: MineruParseRequest,
+) {
+  return loadSavedMineruPages({
+    item,
+    mineruCacheDir: settings.mineruCacheDir,
+    siblingPdfPath: settings.autoLoadSiblingJson ? item.localPdfPath : null,
+    l,
+    readText: readLocalTextFileIfExists,
+    parsePages: parseMineruPages,
+    parseMarkdownPages: parseMineruMarkdownPages,
+    parseRequest,
+  });
 }
 
 export async function writeMineruParseCache({
@@ -228,7 +171,7 @@ export async function loadReaderLibraryPreviewBlocks({
   notLoadedText,
 }: {
   item: WorkspaceItem;
-  settings: Pick<ReaderSettings, 'autoLoadSiblingJson' | 'mineruCacheDir'>;
+  settings: OutputSettings;
   l: LocaleTextFn;
   noJsonLoadedText: string;
   noPdfLoadedText: string;
@@ -236,81 +179,30 @@ export async function loadReaderLibraryPreviewBlocks({
 }): Promise<LibraryPreviewLoadResult> {
   const pdfName = item.localPdfPath ? getFileNameFromPath(item.localPdfPath) : noPdfLoadedText;
 
-  if (settings.mineruCacheDir.trim()) {
-    for (const cachePaths of buildMineruCachePathCandidates(settings.mineruCacheDir.trim(), item)) {
-      for (const candidatePath of getMineruJsonPathCandidates(cachePaths)) {
-        try {
-          const jsonText = await readLocalTextFileIfExists(candidatePath);
-          if (!jsonText) continue;
-
-          const pages = parseMineruPages(jsonText);
-          const blocks = flattenMineruPages(pages);
-
-          return {
-            blocks,
-            currentPdfName: pdfName,
-            currentJsonName: getFileNameFromPath(candidatePath),
-            statusMessage: l(
+  const output = await readExistingMineruOutput(item, settings, l);
+  if (output) {
+    const blocks = flattenMineruPages(output.pages);
+    const markdownText = output.format === 'markdown' ? output.text : undefined;
+    return {
+      blocks,
+      currentPdfName: pdfName,
+      currentJsonName: getFileNameFromPath(output.path),
+      statusMessage: markdownText
+        ? l(
+            `已从 MinerU Markdown 加载 ${blocks.length} 个结构块`,
+            `Loaded ${blocks.length} structured blocks from MinerU Markdown`,
+          )
+        : output.sibling
+          ? l(
+              `已从同目录 JSON 加载 ${blocks.length} 个结构块`,
+              `Loaded ${blocks.length} structured blocks from the sibling JSON`,
+            )
+          : l(
               `已从缓存加载 ${blocks.length} 个结构块`,
               `Loaded ${blocks.length} structured blocks from cache`,
             ),
-          };
-        } catch {
-          continue;
-        }
-      }
-    }
-  }
-
-  if (item.localPdfPath && settings.autoLoadSiblingJson) {
-    for (const siblingJsonPath of guessSiblingJsonPaths(item.localPdfPath)) {
-      try {
-        const jsonText = await readLocalTextFileIfExists(siblingJsonPath);
-        if (!jsonText) continue;
-
-        const pages = parseMineruPages(jsonText);
-        const blocks = flattenMineruPages(pages);
-
-        return {
-          blocks,
-          currentPdfName: pdfName,
-          currentJsonName: getFileNameFromPath(siblingJsonPath),
-          statusMessage: l(
-            `已从同目录 JSON 加载 ${blocks.length} 个结构块`,
-            `Loaded ${blocks.length} structured blocks from the sibling JSON`,
-          ),
-        };
-      } catch {
-        continue;
-      }
-    }
-  }
-
-  for (const markdownPath of resolvePreviewMarkdownCandidatePaths(item, settings)) {
-    try {
-      const markdownText = await readLocalTextFileIfExists(markdownPath);
-      if (!markdownText?.trim()) continue;
-
-      const pages = parseMineruMarkdownPages(markdownText);
-      const blocks = flattenMineruPages(pages);
-
-      if (blocks.length === 0) {
-        continue;
-      }
-
-      return {
-        blocks,
-        currentPdfName: pdfName,
-        currentJsonName: getFileNameFromPath(markdownPath),
-        statusMessage: l(
-          `已从 MinerU Markdown 加载 ${blocks.length} 个结构块`,
-          `Loaded ${blocks.length} structured blocks from MinerU Markdown`,
-        ),
-        markdownText,
-      };
-    } catch {
-      continue;
-    }
+      markdownText,
+    };
   }
 
   return {
@@ -385,24 +277,13 @@ export async function buildLibraryPreviewSummaryRequest({
     };
   }
 
-  const candidateMarkdownPaths = new Set<string>();
-
-  if (settings.mineruCacheDir.trim()) {
-    for (const cachePaths of buildMineruCachePathCandidates(settings.mineruCacheDir.trim(), item)) {
-      candidateMarkdownPaths.add(cachePaths.markdownPath);
-    }
-  }
-
-  if (item.localPdfPath && settings.autoLoadSiblingJson) {
-    candidateMarkdownPaths.add(guessSiblingMarkdownPath(item.localPdfPath));
-  }
-
-  for (const candidatePath of candidateMarkdownPaths) {
+  for (const { path: candidatePath, format } of outputCandidates(item, settings)) {
+    if (format !== 'markdown') continue;
     try {
       const documentText = await readLocalTextFileIfExists(candidatePath);
       if (!documentText) continue;
 
-      if (documentText.trim()) {
+      if (documentText.trim() && !isMineruHtmlDocument(documentText)) {
         return {
           summaryInputs,
           sourceKey: `${item.workspaceId}::${SUMMARY_PROMPT_VERSION}::${summaryLanguage}::mineru-markdown::${candidatePath}::${blocks.length}`,

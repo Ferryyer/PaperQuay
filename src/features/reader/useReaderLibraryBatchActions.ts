@@ -18,7 +18,7 @@ interface UseReaderLibraryBatchActionsOptions
     UseReaderLibraryActionsOptions,
     | 'allKnownItems'
     | 'configHydrated'
-    | 'findExistingMineruJson'
+    | 'findExistingMineruOutput'
     | 'generateLibraryPreview'
     | 'itemParseStatusMap'
     | 'l'
@@ -50,7 +50,7 @@ export interface UseReaderLibraryBatchActionsResult {
 export function useReaderLibraryBatchActions({
   allKnownItems,
   configHydrated,
-  findExistingMineruJson,
+  findExistingMineruOutput,
   generateLibraryPreview,
   itemParseStatusMap,
   l,
@@ -203,13 +203,16 @@ export function useReaderLibraryBatchActions({
 
             let stoppedBeforeSubmit = false;
             try {
-              const existingParse = await findExistingMineruJson(item);
+              const existingParse = await findExistingMineruOutput(
+                item,
+                auto ? 'auto' : mineruApiToken.trim() ? 'precise' : 'lightweight',
+              );
               await beforeSubmit();
 
               if (existingParse) {
                 syncLibraryParsedState(
                   item,
-                  existingParse.jsonText,
+                  existingParse.pages,
                   existingParse.path,
                   l('已复用已有的 MinerU 结果', 'Reused the existing MinerU result'),
                 );
@@ -298,7 +301,7 @@ export function useReaderLibraryBatchActions({
                   ? l('已完成 MinerU 轻量解析', 'MinerU lightweight parsing finished')
                   : l('已完成 MinerU 解析', 'MinerU parsing finished');
 
-              syncLibraryParsedState(item, text, resolvedJsonPath, status);
+              syncLibraryParsedState(item, parseResult.pages, resolvedJsonPath, status);
               parsedCount += 1;
               successCount += 1;
             } catch (nextError) {
@@ -378,7 +381,7 @@ export function useReaderLibraryBatchActions({
     },
     [
       allKnownItems,
-      findExistingMineruJson,
+      findExistingMineruOutput,
       l,
       mineruApiToken,
       saveLibraryMineruParseCache,

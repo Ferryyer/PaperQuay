@@ -3,6 +3,8 @@ import {
   buildMineruCachePathCandidates,
   buildMineruSummaryCachePathCandidates,
   getMineruJsonPathCandidates,
+  guessSiblingJsonPaths,
+  guessSiblingMarkdownPath,
 } from '../../utils/mineruCache.ts';
 import { isMineruCacheManifest } from './documentReaderManifest.ts';
 type Localize = (zh: string, en: string) => string;
@@ -16,9 +18,17 @@ type SummaryCacheEnvelope = {
   summary: PaperSummary;
 };
 
-export interface SavedMineruPagesResult {
-  pages: MineruPage[];
+export type MineruParseRequest = 'auto' | 'lightweight' | 'precise';
+
+interface MineruCandidate {
   path: string;
+  format: 'json' | 'markdown';
+  sibling: boolean;
+}
+
+export interface SavedMineruPagesResult extends MineruCandidate {
+  pages: MineruPage[];
+  text: string;
   message: string;
 }
 
@@ -75,73 +85,115 @@ export async function loadSavedSummaryCache({
   return null;
 }
 
+export function mineruOutputCandidates(
+  item: WorkspaceItem,
+  mineruCacheDir: string,
+  siblingPdfPath?: string | null,
+): MineruCandidate[] {
+  const root = mineruCacheDir.trim();
+  const caches = root ? buildMineruCachePathCandidates(root, item) : [];
+  const seen = new Set<string>();
+  const results: MineruCandidate[] = [];
+  const add = (path: string, format: MineruCandidate['format'], sibling = false) => {
+    if (seen.has(path)) return;
+    seen.add(path);
+    results.push({ path, format, sibling });
+  };
+
+  // Check every enabled JSON source before falling back to coordinate-free text.
+  for (const cache of caches) {
+    for (const path of getMineruJsonPathCandidates(cache)) add(path, 'json');
+  }
+  if (siblingPdfPath) {
+    for (const path of guessSiblingJsonPaths(siblingPdfPath)) add(path, 'json', true);
+  }
+  for (const cache of caches) add(cache.markdownPath, 'markdown');
+  if (siblingPdfPath) add(guessSiblingMarkdownPath(siblingPdfPath), 'markdown', true);
+  return results;
+}
+
+// Older downloads can contain a complete server error page. Inline HTML tables
+// are legitimate Markdown and should still be available to the reader.
+export function isMineruHtmlDocument(text: string): boolean {
+  return /^\s*(?:<!doctype\s+html\b|<html\b)/i.test(text);
+}
+
+function restoredMessage(item: WorkspaceItem, candidate: MineruCandidate, l: Localize) {
+  if (candidate.sibling) {
+    const format = candidate.format === 'markdown' ? 'Markdown' : 'JSON';
+    return l(
+      `已自动加载《${item.title}》同目录的 MinerU ${format}`,
+      `Automatically loaded the MinerU ${format} next to "${item.title}"`,
+    );
+  }
+  return candidate.format === 'markdown'
+    ? l(
+        `已从本地 MinerU Markdown 恢复《${item.title}》的结构块`,
+        `Restored structured blocks for "${item.title}" from local MinerU Markdown`,
+      )
+    : l(
+        `已从本地缓存恢复《${item.title}》的解析结果`,
+        `Restored the parsing result for "${item.title}" from the local cache`,
+      );
+}
+
 export async function loadSavedMineruPages({
   item,
   mineruCacheDir,
+  siblingPdfPath,
   l,
   readText,
   parsePages,
   parseMarkdownPages,
+  parseRequest,
+  isCurrent,
 }: {
   item: WorkspaceItem;
   mineruCacheDir: string;
+  siblingPdfPath?: string | null;
   l: Localize;
   readText: ReadLocalTextFileIfExists;
   parsePages: ParseMineruPages;
   parseMarkdownPages?: ParseMineruMarkdownPages;
+  // Omit for a read-only restore. Only an explicit precision request bypasses Markdown.
+  parseRequest?: MineruParseRequest;
+  isCurrent?: () => boolean;
 }): Promise<SavedMineruPagesResult | null> {
-  if (!mineruCacheDir.trim()) {
-    return null;
-  }
+  let unusable = false;
+  for (const candidate of mineruOutputCandidates(item, mineruCacheDir, siblingPdfPath)) {
+    if (isCurrent && !isCurrent()) return null;
+    const markdown = candidate.format === 'markdown';
+    if (markdown && parseRequest === 'precise') continue;
+    const parse = markdown ? parseMarkdownPages : parsePages;
+    if (!parse) continue;
+    try {
+      const text = await readText(candidate.path);
+      if (isCurrent && !isCurrent()) return null;
+      if (!text?.trim()) continue;
 
-  const candidateCaches = buildMineruCachePathCandidates(mineruCacheDir.trim(), item);
-
-  for (const cachePaths of candidateCaches) {
-    for (const candidatePath of getMineruJsonPathCandidates(cachePaths)) {
-      try {
-        const jsonText = await readText(candidatePath);
-        if (!jsonText) continue;
-
-        return {
-          pages: parsePages(jsonText),
-          path: candidatePath,
-          message: l(
-            `已从本地缓存恢复《${item.title}》的解析结果`,
-            `Restored the parsing result for "${item.title}" from the local cache`,
-          ),
-        };
-      } catch {
+      if (markdown && isMineruHtmlDocument(text)) {
+        unusable = true;
         continue;
       }
+      const pages = parse(markdown ? text : text.trim());
+      if (pages.some((page) => page.length > 0)) {
+        return { ...candidate, text, pages, message: restoredMessage(item, candidate, l) };
+      }
+      // A user can retry an empty parse. Do not repeat it in the background.
+      if (parseRequest === 'auto') unusable = true;
+    } catch {
+      // A later candidate may still contain usable blocks.
+      unusable = true;
     }
   }
 
-  if (parseMarkdownPages) {
-    for (const cachePaths of candidateCaches) {
-      try {
-        const markdownText = await readText(cachePaths.markdownPath);
-        if (!markdownText?.trim()) continue;
-
-        const pages = parseMarkdownPages(markdownText);
-
-        if (pages.length === 0 || pages.every((page) => page.length === 0)) {
-          continue;
-        }
-
-        return {
-          pages,
-          path: cachePaths.markdownPath,
-          message: l(
-            `已从本地 MinerU Markdown 恢复《${item.title}》的结构块`,
-            `Restored structured blocks for "${item.title}" from local MinerU Markdown`,
-          ),
-        };
-      } catch {
-        continue;
-      }
-    }
+  if (parseRequest && unusable) {
+    // Do not turn a local read failure into a new upload.
+    throw new Error(l(
+      '本地 MinerU 结果无法读取或没有可用内容。请检查本地文件后重试。',
+      'Local MinerU results could not be read or had no usable blocks. Check the files and retry.',
+    ));
   }
-
   return null;
 }
 

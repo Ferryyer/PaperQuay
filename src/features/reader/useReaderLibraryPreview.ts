@@ -15,6 +15,7 @@ import {
   HOME_TAB_ID,
 } from '../../stores/useTabsStore';
 import type {
+  MineruPage,
   PaperSummary,
   PositionedMineruBlock,
   QaModelPreset,
@@ -27,11 +28,7 @@ import type {
 } from '../../types/library';
 import { getFileNameFromPath } from '../../utils/text';
 import { loadPaperHistory } from '../../utils/paperHistory';
-import {
-  flattenMineruPages,
-  parseMineruAnyText,
-  parseMineruPages,
-} from '../../services/mineru';
+import { flattenMineruPages } from '../../services/mineru';
 import {
   resolveSummaryOutputLanguage,
 } from '../../services/summarySource';
@@ -39,7 +36,8 @@ import {
   buildLibraryPreviewSummaryRequest,
   hasExistingMineruOutput,
   loadReaderLibraryPreviewBlocks,
-  readExistingMineruJson,
+  readExistingMineruOutput,
+  type FindExistingMineruOutput,
   readSavedPreviewSummary,
   writeMineruParseCache,
   writePreviewSummaryCache,
@@ -88,7 +86,7 @@ export interface UseReaderLibraryPreviewOptions {
 }
 
 export interface UseReaderLibraryPreviewResult {
-  findExistingMineruJson: (item: WorkspaceItem) => Promise<Awaited<ReturnType<typeof readExistingMineruJson>>>;
+  findExistingMineruOutput: FindExistingMineruOutput;
   generateLibraryPreview: (
     item: WorkspaceItem,
     force?: boolean,
@@ -116,11 +114,11 @@ export interface UseReaderLibraryPreviewResult {
   setLibraryTranslationSnapshots: Dispatch<SetStateAction<Record<string, ReaderDocumentTranslationSnapshot>>>;
   syncLibraryParsedState: (
     item: WorkspaceItem,
-    jsonText: string,
-    jsonPath: string,
+    pages: MineruPage[],
+    path: string,
     status: string,
   ) => {
-    pages: ReturnType<typeof parseMineruPages>;
+    pages: MineruPage[];
     blocks: ReturnType<typeof flattenMineruPages>;
   };
   updateLibraryPreviewOperation: (
@@ -262,13 +260,13 @@ export function useReaderLibraryPreview({
     });
   }, [persistNativeLibraryOverview]);
 
-  const findExistingMineruJson = useCallback(
-    async (item: WorkspaceItem) =>
-      readExistingMineruJson(item, {
+  const findExistingMineruOutput = useCallback<FindExistingMineruOutput>(
+    (item, request) =>
+      readExistingMineruOutput(item, {
         autoLoadSiblingJson: settings.autoLoadSiblingJson,
         mineruCacheDir: settings.mineruCacheDir,
-      }),
-    [settings.autoLoadSiblingJson, settings.mineruCacheDir],
+      }, l, request),
+    [l, settings.autoLoadSiblingJson, settings.mineruCacheDir],
   );
 
   useEffect(() => {
@@ -453,13 +451,12 @@ export function useReaderLibraryPreview({
   const syncLibraryParsedState = useCallback(
     (
       item: WorkspaceItem,
-      jsonText: string,
-      jsonPath: string,
+      pages: MineruPage[],
+      path: string,
       status: string,
     ) => {
-      const pages = parseMineruAnyText(jsonText);
       const blocks = flattenMineruPages(pages);
-      const currentJsonName = getFileNameFromPath(jsonPath);
+      const currentJsonName = getFileNameFromPath(path);
       const currentPdfName = item.localPdfPath
         ? getFileNameFromPath(item.localPdfPath)
         : noPdfLoadedText;
@@ -936,7 +933,7 @@ export function useReaderLibraryPreview({
   }, [activeTabId, selectedLibraryItem]);
 
   return {
-    findExistingMineruJson,
+    findExistingMineruOutput,
     generateLibraryPreview,
     handleLibraryPreviewSync,
     itemParseStatusMap,
