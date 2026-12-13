@@ -1,3 +1,4 @@
+const { randomUUID } = require('node:crypto');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 const {
@@ -7,7 +8,6 @@ const {
   ensureFile,
   fileNameFromPath,
   hashBytes,
-  now,
   readRequestJson,
   readZipWithAdm,
   writeTextFileAtomically,
@@ -24,6 +24,29 @@ function validateMarkdownDownload(response, text) {
   ) {
     throw new Error('MinerU lightweight download returned no usable Markdown.');
   }
+}
+
+function selectPreciseResult(data, batchId, dataId, fileName) {
+  if (data?.batch_id != null && data.batch_id !== batchId) {
+    throw new Error('MinerU precise batch mismatch. Check the selected document before retrying.');
+  }
+  const raw = data?.extract_result;
+  if (raw == null) return null;
+  const rows = Array.isArray(raw) ? raw : [raw];
+  if (!rows.length) return null;
+
+  // Each request submits one PDF. The name alone is unsafe for a shared batch.
+  const matches = rows.filter((row) => row?.data_id === dataId);
+  if (matches.length === 1) {
+    const match = matches[0];
+    if (match.file_name == null || match.file_name === fileName) return match;
+  } else if (!matches.length && rows.length === 1) {
+    const only = rows[0];
+    if ((only?.data_id == null || only.data_id === '') && only?.file_name === fileName) {
+      return only;
+    }
+  }
+  throw new Error('MinerU could not identify a unique result for this PDF.');
 }
 
 function createMineruCommands(context) {
@@ -52,7 +75,7 @@ function createMineruCommands(context) {
       await ensureFile(pdfPath);
 
       const fileName = fileNameFromPath(pdfPath);
-      const dataId = `paper_reader_${now()}`;
+      const dataId = `paper_reader_${randomUUID()}`;
       const uploadUrlEndpoint = `${apiBaseUrl}/file-urls/batch?enable_formula=${options.enableFormula !== false}&enable_table=${options.enableTable !== false}&language=${encodeURIComponent(options.language || 'ch')}`;
       const uploadEnvelope = await readRequestJson(await mineruFetch(uploadUrlEndpoint, {
         method: 'POST',
@@ -71,9 +94,12 @@ function createMineruCommands(context) {
         throw new Error(uploadEnvelope.msg || uploadEnvelope.message || 'MinerU upload URL failed');
       }
 
-      const batchId = uploadEnvelope.data?.batch_id;
-      const uploadUrl = uploadEnvelope.data?.file_urls?.[0];
-      if (!batchId || !uploadUrl) throw new Error('MinerU did not return an upload URL');
+      const batchId = cleanString(uploadEnvelope.data?.batch_id);
+      const urls = uploadEnvelope.data?.file_urls;
+      if (!batchId || !Array.isArray(urls) || urls.length !== 1 || !cleanString(urls[0])) {
+        throw new Error('MinerU did not return one upload URL for this PDF.');
+      }
+      const uploadUrl = urls[0];
 
       const putResponse = await mineruFetch(uploadUrl, { method: 'PUT', body: await fsp.readFile(pdfPath) });
       if (!putResponse.ok) throw new Error(`MinerU PDF upload failed: HTTP ${putResponse.status}`);
@@ -84,7 +110,7 @@ function createMineruCommands(context) {
 
       while (Date.now() < timeoutAt) {
         await new Promise((resolve) => setTimeout(resolve, intervalMs));
-        const statusEnvelope = await readRequestJson(await mineruFetch(`${apiBaseUrl}/extract-results/batch/${batchId}`, {
+        const statusEnvelope = await readRequestJson(await mineruFetch(`${apiBaseUrl}/extract-results/batch/${encodeURIComponent(batchId)}`, {
           headers: { Authorization: `Bearer ${token}`, Accept: '*/*' },
         }), 'MinerU status');
 
@@ -92,13 +118,13 @@ function createMineruCommands(context) {
           throw new Error(statusEnvelope.msg || statusEnvelope.message || 'MinerU status failed');
         }
 
-        const results = Array.isArray(statusEnvelope.data?.extract_result)
-          ? statusEnvelope.data.extract_result
-          : [statusEnvelope.data?.extract_result].filter(Boolean);
-        const current = results.find((item) => item.data_id === dataId || item.file_name === fileName) ?? results[0];
+        const current = selectPreciseResult(statusEnvelope.data, batchId, dataId, fileName);
         if (!current) continue;
 
         if (current.state === 'done') {
+          if (!cleanString(current.full_zip_url)) {
+            throw new Error('MinerU completed this PDF without a ZIP download URL.');
+          }
           finalResult = current;
           break;
         }
@@ -108,9 +134,7 @@ function createMineruCommands(context) {
         }
       }
 
-      if (!finalResult?.full_zip_url) {
-        throw new Error(`MinerU parse timed out or missed full_zip_url: ${batchId}`);
-      }
+      if (!finalResult) throw new Error('MinerU precise parse timed out.');
 
       const zipResponse = await mineruFetch(finalResult.full_zip_url);
       if (!zipResponse.ok) throw new Error(`MinerU zip download failed: HTTP ${zipResponse.status}`);

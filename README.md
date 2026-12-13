@@ -45,6 +45,8 @@ Lightweight parsing uploads the selected PDF to MinerU. PaperQuay reports comple
 
 Before contacting MinerU in lightweight mode, PaperQuay checks the [service limits](https://mineru.net/doc/docs/) locally with PDF.js. A document over 20 pages or 10 MB, an unverifiable page count, or a file change between the check and upload preparation stops the request. Reopen changed files before retrying. For larger documents, select the token-based precision mode.
 
+**Precise result matching.** Each upload sends a separate [MinerU data ID](https://mineru.net/apiManage/docs). PaperQuay waits for the row with that ID even when another PDF has the same name. A response without an ID is usable only for a single result with the exact filename. Conflicting batch IDs, duplicate matches and ambiguous replies stop before ZIP download. If an earlier result looks unrelated to the open paper, review it before reusing its text or coordinates.
+
 **Reuse before upload.** The library and reader prefer usable MinerU JSON, including older cache folders, so an existing coordinate map stays available. They also check the PDF folder if sibling loading is enabled. Selection follows this order even when `full.md` is newer. If you replaced a PDF in place, check that its cached results still match.
 
 - Lightweight library actions and automatic batches reuse local Markdown when JSON has no blocks. Automatic parsing can still upload new papers. To upgrade Markdown to a coordinate-aware result, configure a Token and start a single or batch parse manually.
