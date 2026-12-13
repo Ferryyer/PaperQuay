@@ -47,6 +47,8 @@ Before contacting MinerU in lightweight mode, PaperQuay checks the [service limi
 
 In a library batch, **Pause** holds new submissions and **Cancel** drops pending work, including files still being checked locally and pending OCR retries. Requests already handed to the desktop backend can finish and save their results. A library refresh leaves the cancelled items alone. Start another batch manually to retry them. New files remain eligible for automatic parsing. The queue history is local to the current session and resets when parsing settings change.
 
+Batch overviews can use lightweight Markdown without a separate JSON result. They use the same source selection and saved overview checks as individual previews. If you enable automatic overviews, the selected document content can be sent to the configured model. Pause or cancel while files are being read to hold or stop new model calls. Requests already submitted can finish. Use a manual batch to retry a failed submission.
+
 <p align="center">
   <img src="./docs/assets/fork-library-grid.png" alt="PaperQuay card view with covers rendered from the first page of demo PDFs" width="960">
 </p>
