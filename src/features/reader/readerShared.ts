@@ -567,7 +567,12 @@ export interface LibraryPreviewLoadResult {
   markdownText?: string;
 }
 
-export type LibraryPreviewOutcome = 'loaded' | 'generated' | 'skipped' | 'failed';
+export interface LibraryPreviewOptions {
+  allowGenerate?: boolean;
+  canSubmit?: () => Promise<boolean>;
+}
+
+export type LibraryPreviewOutcome = 'loaded' | 'generated' | 'skipped' | 'failed' | 'cancelled';
 
 export interface SummaryCacheEnvelope {
   version: number;

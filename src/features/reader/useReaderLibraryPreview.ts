@@ -56,6 +56,7 @@ import {
   getModelRuntimeConfig,
   textSignature,
   type LibraryPreviewLoadResult,
+  type LibraryPreviewOptions,
   type LibraryPreviewOutcome,
   type LibraryPreviewState,
   type MineruCacheManifest,
@@ -91,7 +92,7 @@ export interface UseReaderLibraryPreviewResult {
   generateLibraryPreview: (
     item: WorkspaceItem,
     force?: boolean,
-    options?: { allowGenerate?: boolean },
+    options?: LibraryPreviewOptions,
   ) => Promise<LibraryPreviewOutcome>;
   handleLibraryPreviewSync: (payload: LibraryPreviewSyncPayload) => void;
   itemParseStatusMap: Record<string, boolean | undefined>;
@@ -551,9 +552,7 @@ export function useReaderLibraryPreview({
     async (
       item: WorkspaceItem,
       force = false,
-      options?: {
-        allowGenerate?: boolean;
-      },
+      options?: LibraryPreviewOptions,
     ): Promise<LibraryPreviewOutcome> => {
       const allowGenerate = options?.allowGenerate ?? true;
       const cachedState = libraryPreviewStates[item.workspaceId];
@@ -788,6 +787,25 @@ export function useReaderLibraryPreview({
             },
           }));
           return 'skipped';
+        }
+
+        if (options?.canSubmit) {
+          const allowed = await options.canSubmit();
+          if (libraryPreviewRequestIdRef.current[item.workspaceId] !== requestId) {
+            return 'skipped';
+          }
+          if (!allowed) {
+            setLibraryPreviewStates((current) => ({
+              ...current,
+              [item.workspaceId]: {
+                ...(current[item.workspaceId] ?? EMPTY_LIBRARY_PREVIEW_STATE),
+                loading: false,
+                operation: null,
+                statusMessage: l('已取消概览生成', 'Overview generation cancelled'),
+              },
+            }));
+            return 'cancelled';
+          }
         }
 
         setLibraryPreviewStates((current) => ({

@@ -1343,8 +1343,8 @@ export function ReaderPreferencesContent({
               <ToggleRow
                 title={l('自动生成概览', 'Auto Generate Overview')}
                 description={l(
-                  '检测到结构化内容后自动生成概览预览。',
-                  'Automatically generate an overview preview once structured content is available.',
+                  '文献材料就绪后，自动将所选来源的内容发给已配置的概览模型。可在提交前暂停或取消。',
+                  'Automatically send available content from the selected source to the configured overview model. Pause or cancel before submission.',
                 )}
                 checked={settings.autoGenerateSummary}
                 onChange={(checked) => onSettingChange('autoGenerateSummary', checked)}
@@ -1360,7 +1360,7 @@ export function ReaderPreferencesContent({
                     ? l('处理中...', 'Processing...')
                     : l('全部生成概览', 'Generate All Overviews')}
                 </button>
-                {batchSummaryRunning ? (
+                {batchSummaryRunning && !batchSummaryProgress.cancelRequested ? (
                   <button
                     type="button"
                     onClick={onToggleBatchSummaryPause}
@@ -1369,7 +1369,7 @@ export function ReaderPreferencesContent({
                     {batchSummaryPaused ? l('继续', 'Resume') : l('暂停', 'Pause')}
                   </button>
                 ) : null}
-                {batchSummaryRunning ? (
+                {batchSummaryRunning && !batchSummaryProgress.cancelRequested ? (
                   <button
                     type="button"
                     onClick={onCancelBatchSummary}

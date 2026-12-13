@@ -18,6 +18,7 @@ import type { ReaderDocumentTranslationSnapshot } from './documentReaderShared';
 import type {
   BatchProgressState,
   LibraryPreviewLoadResult,
+  LibraryPreviewOptions,
   LibraryPreviewOutcome,
   LibraryPreviewState,
   MineruCacheManifest,
@@ -55,7 +56,7 @@ export interface UseReaderLibraryActionsOptions {
   generateLibraryPreview: (
     item: WorkspaceItem,
     force?: boolean,
-    options?: { allowGenerate?: boolean },
+    options?: LibraryPreviewOptions,
   ) => Promise<LibraryPreviewOutcome>;
   itemParseStatusMap: Record<string, boolean | undefined>;
   l: LocaleTextFn;

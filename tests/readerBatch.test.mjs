@@ -21,6 +21,8 @@ async function loadBatch() {
           export { useReaderLibraryBatchActions } from './useReaderLibraryBatchActions';
           export { BatchProgressCard } from './readerPreferencesPrimitives';
           export { AppLocaleProvider } from '../../i18n/uiLanguage';
+          export { useReaderLibraryPreview } from './useReaderLibraryPreview';
+          export { DEFAULT_SETTINGS } from './readerShared';
         `,
       },
       outfile,
@@ -38,6 +40,13 @@ async function loadBatch() {
           loader.onLoad({ filter: /mineruLightPreflight\.ts$/ }, () => ({
             contents: 'export const checkLightweightPdf = path => window.preflight(path)',
           }));
+          loader.onResolve({ filter: /^react-pdf$/ }, () => ({ path: 'pdf', namespace: 'fixture' }));
+          loader.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({
+            contents: 'export const pdfjs = { GlobalWorkerOptions: {} }',
+          }));
+          loader.onLoad({ filter: /services[/\\]summary\.ts$/ }, () => ({
+            contents: 'export const summarizeDocumentOpenAICompatible = input => window.summarize(input)',
+          }));
         },
       }],
     });
@@ -47,7 +56,10 @@ async function loadBatch() {
   }
 }
 
-const { useReaderLibraryBatchActions, BatchProgressCard, AppLocaleProvider } = await loadBatch();
+const {
+  useReaderLibraryBatchActions, BatchProgressCard, AppLocaleProvider,
+  useReaderLibraryPreview, DEFAULT_SETTINGS,
+} = await loadBatch();
 
 function hold() {
   const started = Promise.withResolvers();
@@ -68,7 +80,7 @@ function mount(t, options = {}) {
   const saved = [];
   const errors = [];
   const items = ['first', 'second'].map((title) => ({
-    title, workspaceId: title, localPdfPath: title + '.pdf',
+    title, itemKey: title, workspaceId: title, localPdfPath: title + '.pdf',
   }));
   const result = { markdownText: '# Example', markdownPath: 'sample.md' };
   let unlistened = 0;
@@ -80,23 +92,49 @@ function mount(t, options = {}) {
         if (options.listen) await options.listen();
         return () => { unlistened += 1; };
       },
-      async invoke(command, { options: input }) {
+      async invoke(command, { options: input, path, content }) {
+        if (command === 'read_text_file_if_exists') return options.read?.(path) ?? null;
+        if (command === 'write_text_file') {
+          saved.push(path);
+          options.write?.(path, content);
+          return;
+        }
         calls.push([command, input.pdfPath, input.isOcr]);
         if (options.invoke) return options.invoke(input);
         return result;
       },
     },
+    async summarize(input) {
+      calls.push([input.title, input.documentText]);
+      if (options.summarize) await options.summarize(input);
+      return { title: input.title, overview: 'Synthetic overview' };
+    },
   };
   t.after(() => { delete globalThis.window; });
   let actions;
   function Harness() {
+    const settings = {
+      ...DEFAULT_SETTINGS,
+      libraryBatchConcurrency: options.concurrency ?? 1,
+      mineruCacheDir: options.cache ?? '',
+      mineruApiBaseUrl: '',
+      summarySourceMode: options.source ?? 'mineru-markdown',
+      autoLoadSiblingJson: false,
+    };
+    const l = (_zh, en) => en;
+    const preview = useReaderLibraryPreview({
+      allKnownItems: items, settings, l,
+      createPaperTaskState: () => ({}),
+      summaryModelPreset: { apiKey: 'fixture', baseUrl: 'https://example.invalid', model: 'mock' },
+    });
     actions = useReaderLibraryBatchActions({
       allKnownItems: items,
       configHydrated: true,
-      findExistingMineruJson: options.find ?? (async () => null),
+      findExistingMineruJson: options.find ?? preview.findExistingMineruJson,
       mineruApiToken: options.precise ? 'fixture' : '',
-      settings: { libraryBatchConcurrency: options.concurrency ?? 1, mineruCacheDir: '', mineruApiBaseUrl: '' },
-      l: (_zh, en) => en,
+      settings, l, summaryConfigured: true,
+      generateLibraryPreview: options.generate ?? preview.generateLibraryPreview,
+      itemParseStatusMap: options.available ?? {},
       setStatusMessage: (text) => statuses.push(text),
       setError: (text) => errors.push(text),
       saveLibraryMineruParseCache: async ({ item }) => { saved.push(item.title); },
@@ -221,4 +259,169 @@ test('the final progress card distinguishes cancellation from draining', () => {
     assert.ok(render(false).includes(finished));
     assert.ok(!render(false).includes(pending));
   }
+});
+
+test('a second start cannot claim documents while the first batch is preparing', async (t) => {
+  const tasks = [];
+  const batch = mount(t, {
+    source: 'pdf-text',
+    generate: async (item) => { tasks.push(item.title); return 'generated'; },
+  });
+  await Promise.all([
+    batch.actions.handleBatchGenerateSummaries({ auto: true }),
+    batch.actions.handleBatchGenerateSummaries(),
+  ]);
+  assert.deepEqual(tasks, ['first', 'second']);
+});
+
+test('duplicate entries for the same workspace and source are claimed once per batch', async (t) => {
+  const batch = mount(t, {
+    cache: 'cache', concurrency: 2,
+    read: (path) => path.endsWith('full.md') ? '# Example' : null,
+  });
+  batch.items.push({ ...batch.items[0] });
+  await batch.actions.handleBatchGenerateSummaries();
+  assert.deepEqual(batch.calls.map(([title]) => title).sort(), ['first', 'second']);
+});
+
+test('Markdown alone reaches the overview model and missing sources stay local', async (t) => {
+  const batch = mount(t, {
+    cache: 'cache',
+    read: (path) => path.includes('first') && path.endsWith('full.md') ? '# Local source' : null,
+  });
+  await batch.actions.handleBatchGenerateSummaries();
+  assert.deepEqual(batch.calls, [['first', '# Local source']]);
+  assert.match(batch.statuses.at(-1), /succeeded 1, skipped 1, failed 0/);
+});
+
+test('cancelling during a source read prevents model calls and replay on refresh', async (t) => {
+  const gate = hold();
+  const availability = {};
+  const batch = mount(t, {
+    cache: 'cache', available: availability,
+    read: async (path) => {
+      await gate.wait();
+      return path.endsWith('full.md') ? '# Test' : null;
+    },
+  });
+  const run = batch.actions.handleBatchGenerateSummaries({ auto: true });
+  await gate.started;
+  batch.actions.handleCancelBatchSummary();
+  gate.release();
+  await run;
+  assert.deepEqual(batch.calls, []);
+  assert.match(batch.statuses.at(-1), /batch cancelled: succeeded 0, skipped 0, failed 0/);
+  availability.first = true;
+  await batch.actions.handleBatchGenerateSummaries({ auto: true });
+  assert.deepEqual(batch.calls, []);
+  await batch.actions.handleBatchGenerateSummaries();
+  assert.equal(batch.calls.length, 2);
+});
+
+test('pausing during source preparation holds the model call until resume', async (t) => {
+  const reading = hold();
+  const paused = hold();
+  const batch = mount(t, {
+    cache: 'cache',
+    read: async (path) => {
+      await reading.wait();
+      return path.endsWith('full.md') ? '# Source' : null;
+    },
+  });
+  batch.items.pop();
+  window.setTimeout = (callback) => paused.wait().then(callback);
+  const run = batch.actions.handleBatchGenerateSummaries();
+  await reading.started;
+  batch.actions.handleToggleBatchSummaryPause();
+  reading.release();
+  await paused.started;
+  assert.deepEqual(batch.calls, []);
+  batch.actions.handleToggleBatchSummaryPause();
+  paused.release();
+  await run;
+  assert.equal(batch.calls.length, 1);
+});
+
+test('one rejected preview does not abandon other workers or the next document', async (t) => {
+  const batch = mount(t, {
+    source: 'pdf-text',
+    generate: async (item) => {
+      if (item.title === 'first') throw new Error('test failure');
+      return 'generated';
+    },
+  });
+  await batch.actions.handleBatchGenerateSummaries();
+  assert.match(batch.statuses.at(-1), /succeeded 1, skipped 0, failed 1/);
+});
+
+test('overview workers bound local preparation as well as generation', async (t) => {
+  const gate = hold();
+  let preparing = 0;
+  let maximum = 0;
+  const batch = mount(t, {
+    cache: 'cache', concurrency: 2,
+    read: async (path) => {
+      preparing += 1;
+      maximum = Math.max(maximum, preparing);
+      await gate.wait();
+      preparing -= 1;
+      return path.endsWith('full.md') ? '# Source' : null;
+    },
+  });
+  batch.items.push({ itemKey: 'third', workspaceId: 'third', title: 'third', localPdfPath: 'third.pdf' });
+  const run = batch.actions.handleBatchGenerateSummaries();
+  await gate.started;
+  gate.release();
+  await run;
+  assert.equal(maximum, 2);
+  assert.equal(batch.calls.length, 3);
+});
+
+test('a matching overview cache avoids a second model request', async (t) => {
+  const cache = new Map();
+  const batch = mount(t, {
+    cache: 'cache',
+    read: (path) => path.endsWith('full.md') ? '# Local source' : cache.get(path),
+    write: (path, content) => cache.set(path, content),
+  });
+  batch.items.pop();
+  await batch.actions.handleBatchGenerateSummaries();
+  assert.equal(cache.size, 1);
+  await batch.actions.handleBatchGenerateSummaries();
+  assert.deepEqual(batch.calls, [['first', '# Local source']]);
+  assert.match(batch.statuses.at(-1), /succeeded 1, skipped 0, failed 0/);
+});
+
+test('a missing source may become available, but a model failure needs a manual retry', async (t) => {
+  const available = {};
+  let ready = false;
+  const batch = mount(t, {
+    cache: 'cache', available,
+    read: (path) => ready && path.endsWith('full.md') ? '# Ready' : null,
+    summarize: async () => { throw new Error('mock failure'); },
+  });
+  batch.items.pop();
+  await batch.actions.handleBatchGenerateSummaries({ auto: true });
+  assert.deepEqual(batch.calls, []);
+  available.first = true;
+  ready = true;
+  await batch.actions.handleBatchGenerateSummaries({ auto: true });
+  assert.equal(batch.calls.length, 1);
+  await batch.actions.handleBatchGenerateSummaries();
+  assert.equal(batch.calls.length, 2);
+  assert.match(batch.statuses.at(-1), /succeeded 0, skipped 0, failed 1/);
+});
+
+test('a late parse-status update cannot replay a model call that already failed', async (t) => {
+  const available = {};
+  const batch = mount(t, {
+    cache: 'cache', available,
+    read: (path) => path.endsWith('full.md') ? '# Ready' : null,
+    summarize: async () => { throw new Error('mock failure'); },
+  });
+  batch.items.pop();
+  await batch.actions.handleBatchGenerateSummaries({ auto: true });
+  available.first = true;
+  await batch.actions.handleBatchGenerateSummaries({ auto: true });
+  assert.equal(batch.calls.length, 1);
 });

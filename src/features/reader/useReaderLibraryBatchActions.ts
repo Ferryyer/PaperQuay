@@ -424,30 +424,32 @@ export function useReaderLibraryBatchActions({
       }
 
       const concurrency = clampBatchConcurrency(settings.libraryBatchConcurrency);
-      const preparedCandidates = await Promise.all(
-        allKnownItems.map(async (item) => {
-          const parseResult =
-            settings.summarySourceMode === 'mineru-markdown'
-              ? await findExistingMineruJson(item)
-              : null;
-          const hasParse = Boolean(parseResult);
-          const attemptKey = getAutoSummaryAttemptKey(
-            item,
-            settings.summarySourceMode,
-            resolveSummaryOutputLanguage(settings),
-            hasParse,
-          );
+      // Claim the batch synchronously. Let the bounded preview workers read
+      // Markdown, structured JSON or PDF text using the same path as a single overview.
+      const mode = settings.summarySourceMode;
+      const language = resolveSummaryOutputLanguage(settings);
+      const queued = new Set<string>();
+      const candidates = allKnownItems.map((item) => {
+        const pendingKey = getAutoSummaryAttemptKey(item, mode, language, false);
+        const readyKey = mode === 'mineru-markdown'
+          ? getAutoSummaryAttemptKey(item, mode, language, true)
+          : pendingKey;
+        const attemptKey = itemParseStatusMap[item.workspaceId] ? readyKey : pendingKey;
+        return { item, attemptKey, pendingKey, readyKey };
+      }).filter(({ attemptKey }) => {
+        if (queued.has(attemptKey) || (auto && autoSummaryAttemptedRef.current.has(attemptKey))) {
+          return false;
+        }
+        queued.add(attemptKey);
+        return true;
+      });
 
-          return {
-            item,
-            hasParse,
-            attemptKey,
-          };
-        }),
-      );
-      const candidates = preparedCandidates.filter(
-        ({ attemptKey }) => !(auto && autoSummaryAttemptedRef.current.has(attemptKey)),
-      );
+      // The index can catch up after a model call has already started. A status
+      // change alone must not send that document again, even after an error.
+      const remember = (candidate: (typeof candidates)[number]) => {
+        autoSummaryAttemptedRef.current.add(candidate.readyKey);
+        autoSummaryAttemptedRef.current.add(candidate.pendingKey);
+      };
 
       if (candidates.length === 0) {
         if (!auto) {
@@ -534,6 +536,7 @@ export function useReaderLibraryBatchActions({
 
             updateProgress(currentLabel);
 
+            let cancelled = false;
             try {
               if (
                 settings.summarySourceMode === 'pdf-text' &&
@@ -543,26 +546,34 @@ export function useReaderLibraryBatchActions({
                 continue;
               }
 
-              if (settings.summarySourceMode === 'mineru-markdown' && !candidate.hasParse) {
-                skippedCount += 1;
-                continue;
-              }
-
               const outcome = await generateLibraryPreview(candidate.item, false, {
                 allowGenerate: true,
+                canSubmit: async () => {
+                  if (await waitForResumeOrCancel()) return false;
+                  remember(candidate);
+                  return true;
+                },
               });
 
-              if (outcome === 'failed') {
+              if (outcome === 'cancelled') {
+                cancelled = true;
+                return;
+              } else if (outcome === 'failed') {
                 failedCount += 1;
               } else if (outcome === 'skipped') {
                 skippedCount += 1;
               } else {
                 succeededCount += 1;
+                remember(candidate);
               }
+            } catch {
+              failedCount += 1;
             } finally {
-              completedCount += 1;
-              autoSummaryAttemptedRef.current.add(candidate.attemptKey);
-              updateProgress(currentLabel);
+              if (!cancelled) {
+                completedCount += 1;
+                autoSummaryAttemptedRef.current.add(candidate.attemptKey);
+                updateProgress(currentLabel);
+              }
             }
           }
         };
@@ -572,6 +583,7 @@ export function useReaderLibraryBatchActions({
         );
       } finally {
         const wasCancelled = batchSummaryCancelRequestedRef.current;
+        if (wasCancelled) candidates.forEach(remember);
         batchSummaryRunningRef.current = false;
         batchSummaryPausedRef.current = false;
         setBatchSummaryRunning(false);
@@ -600,7 +612,7 @@ export function useReaderLibraryBatchActions({
         });
       }
 
-      if (!auto) {
+      if (!auto || batchSummaryCancelRequestedRef.current) {
         setStatusMessage(
           batchSummaryCancelRequestedRef.current
             ? l(
@@ -616,8 +628,8 @@ export function useReaderLibraryBatchActions({
     },
     [
       allKnownItems,
-      findExistingMineruJson,
       generateLibraryPreview,
+      itemParseStatusMap,
       l,
       setError,
       setPreferencesOpen,
@@ -683,7 +695,7 @@ export function useReaderLibraryBatchActions({
   }, [l, setStatusMessage]);
 
   const handleToggleBatchSummaryPause = useCallback(() => {
-    if (!batchSummaryRunningRef.current) {
+    if (!batchSummaryRunningRef.current || batchSummaryCancelRequestedRef.current) {
       return;
     }
 
@@ -731,8 +743,8 @@ export function useReaderLibraryBatchActions({
     );
     setStatusMessage(
       l(
-        '正在取消批量概览生成，当前进行中的任务完成后将停止。',
-        'Cancelling the batch overview generation. It will stop after the current tasks finish.',
+        '不再发起新的概览请求，正在等待已提交的任务结束。',
+        'Stopping new overviews. Waiting for submitted requests to finish.',
       ),
     );
   }, [l, setStatusMessage]);
@@ -788,6 +800,7 @@ export function useReaderLibraryBatchActions({
     void handleBatchGenerateSummaries({ auto: true });
   }, [
     allKnownItems,
+    batchSummaryRunning,
     configHydrated,
     handleBatchGenerateSummaries,
     itemParseStatusMap,
