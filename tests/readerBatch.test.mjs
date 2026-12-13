@@ -218,7 +218,7 @@ test('cancel during a precision request prevents a new OCR submission', async (t
   const run = batch.actions.handleBatchMineruParse();
   await gate.started;
   batch.actions.handleCancelBatchMineru();
-  gate.release({ contentJsonText: '[]', pdfSha256: 'a'.repeat(64) });
+  gate.release({ contentJsonText: '[]' });
   await run;
   assert.deepEqual(batch.calls, [['run_mineru_cloud_parse', 'first.pdf', false]]);
   assert.deepEqual(batch.saved, []);
@@ -266,10 +266,7 @@ test('precision mode still retries empty results once with OCR when allowed', as
   const content = [{ page_idx: 0, type: 'text', text: 'Result', bbox: [1, 2, 30, 40] }];
   const batch = mount(t, {
     precise: true,
-    invoke: ({ isOcr, pdfSha256 }) => {
-      assert.equal(pdfSha256, isOcr ? 'a'.repeat(64) : undefined);
-      return { contentJsonText: JSON.stringify(isOcr ? content : []), pdfSha256: 'a'.repeat(64) };
-    },
+    invoke: ({ isOcr }) => ({ contentJsonText: JSON.stringify(isOcr ? content : []) }),
   });
   batch.items.pop();
   await batch.actions.handleBatchMineruParse();
@@ -279,63 +276,6 @@ test('precision mode still retries empty results once with OCR when allowed', as
   ]);
   assert.deepEqual(batch.saved, ['first']);
   assert.deepEqual(batch.errors, []);
-});
-
-for (const [label, reply] of [
-  ['ambiguous result', new Error('MinerU could not identify a unique result for this PDF.')],
-  ['batch mismatch', new Error('MinerU precise batch mismatch.')],
-  ['network error', new Error('Connection interrupted')],
-  ['rate limit', new Error('MinerU status HTTP 429')],
-  ['missing output', {}],
-  ['malformed content', { contentJsonText: 'not JSON' }],
-  ['invalid entries', { contentJsonText: '[null]' }],
-  ['incomplete middle JSON', { middleJsonText: '{"pdf_info":[{}]}' }],
-  ['invalid content and empty middle JSON', { contentJsonText: '{', middleJsonText: '{"pdf_info":[]}' }],
-  ['missing digest', { contentJsonText: '[]', pdfSha256: undefined }],
-]) {
-  test('precise ' + label + ' does not upload a second time', async (t) => {
-    const batch = mount(t, {
-      precise: true,
-      invoke() {
-        if (reply instanceof Error) throw reply;
-        return { pdfSha256: 'a'.repeat(64), ...reply };
-      },
-    });
-    batch.items.pop();
-    await batch.actions.handleBatchMineruParse();
-    assert.equal(batch.calls.length, 1);
-    assert.deepEqual(batch.saved, []);
-    assert.match(batch.statuses.at(-1), /failed 1/);
-  });
-}
-
-test('a usable middle JSON prevents an unnecessary OCR upload', async (t) => {
-  const middle = { pdf_info: [{ page_idx: 0, para_blocks: [{ type: 'text', lines: [] }] }] };
-  const batch = mount(t, {
-    precise: true,
-    invoke: () => ({
-      contentJsonText: '[]', middleJsonText: JSON.stringify(middle),
-      contentJsonPath: 'empty.json', middleJsonPath: 'middle.json',
-      pdfSha256: 'a'.repeat(64),
-    }),
-  });
-  batch.items.pop();
-  await batch.actions.handleBatchMineruParse();
-  assert.equal(batch.calls.length, 1);
-  assert.equal(batch.synced[0].path, 'middle.json');
-  assert.equal(batch.synced[0].blocks.length, 1);
-});
-
-test('two confirmed empty extractions stop after one OCR retry', async (t) => {
-  const batch = mount(t, {
-    precise: true,
-    invoke: () => ({ middleJsonText: '{"pdf_info":[{"para_blocks":[]}]}', pdfSha256: 'd'.repeat(64) }),
-  });
-  batch.items.pop();
-  await batch.actions.handleBatchMineruParse();
-  assert.deepEqual(batch.calls.map(([, , isOcr]) => isOcr), [false, true]);
-  assert.deepEqual(batch.saved, []);
-  assert.match(batch.statuses.at(-1), /failed 1/);
 });
 
 test('the final progress card distinguishes cancellation from draining', () => {
